@@ -1,12 +1,30 @@
 # E-Commerce AI Platform
 
-AuraTech Bangladesh is a full-stack e-commerce storefront and store-management application. The repository contains a React/TypeScript frontend and a Django REST API backed by PostgreSQL.
+AuraTech Bangladesh is a full-stack electronics storefront and store-management application. The repository contains a React/TypeScript frontend and a Django REST API backed by PostgreSQL.
+
+**Live website:** [https://auratech-bd.vercel.app/](https://auratech-bd.vercel.app/)
+
+The live frontend is hosted on Vercel and connects to the AuraTech Django backend through same-origin Vercel proxy routes for `/api/*` and `/media/*`.
+
+## Live deployment
+
+| Layer                | Service                                                                    |
+| -------------------- | -------------------------------------------------------------------------- |
+| Frontend             | [Vercel](https://auratech-bd.vercel.app/)                                  |
+| API proxy            | Vercel rewrites `/api/*` and `/media/*` to the production backend          |
+| Backend              | Render service at `https://auratech-backend-enez.onrender.com`             |
+| Database             | Managed PostgreSQL                                                         |
+| Cache and throttling | Redis, when `REDIS_URL` is configured; Django local memory cache otherwise |
+| Media                | Django media storage locally, or S3-compatible storage in production       |
+
+The deployed frontend is a Vite SPA. Vercel serves SPA routes through `frontend/vercel.json`, while `/api/*` and `/media/*` remain available to the app without a separate browser-facing API origin.
 
 ## What the application includes
 
-- Product catalog with categories, search, product detail pages, variants, stock, images, reviews, and store highlights.
-- Shopping cart, wishlist, product comparison, discount-code validation, and order creation.
+- Bangladesh-focused hardware catalog with BDT pricing, categories, search, product detail pages, structured specifications, variants, stock, images, reviews, and store highlights.
+- Shopping bag, wishlist, up-to-four-product comparison, discount-code validation, delivery calculations, and order creation.
 - Customer registration, sign-in, profile management, order history, and order cancellation.
+- Cash vs. 12-month 0% EMI display, Card/bKash/Nagad/Cash-on-Delivery checkout options, and nationwide courier tracking fields.
 - Staff tools for products, categories, users, discounts, orders, support guides, bulk product import/deletion, and analytics.
 - AI customer support and product-review analysis, when an AI provider API key is configured.
 - Product and avatar uploads served from Django's media directory during local development.
@@ -202,6 +220,10 @@ After startup, sign in with the superuser created above to manage the store. A n
 | `VITE_GOOGLE_CLIENT_ID` (frontend)                                                                | Frontend Google Sign-In client ID | Optional. Google Sign-In script and button are hidden unless configured.                                       |
 | `GEMINI_API_KEY`, `_2`, `_3`                                                                      | Gemini credentials                | AI features are optional. `GEMINI_API_KEYS` can also contain comma-separated Gemini keys.                      |
 | `SAMBANOVA_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `GITHUB_MODELS_KEY`, `MISTRAL_API_KEY` | Optional AI provider credentials  | Configure only providers for which you have access.                                                            |
+| `DATABASE_URL`                                                                                    | Managed PostgreSQL connection     | Production alternative to the individual `DB_*` variables.                                                     |
+| `REDIS_URL`                                                                                       | Shared Redis cache and throttles  | Optional; local development falls back to Django memory caches.                                                |
+| `S3_BUCKET_NAME`, `AWS_*`                                                                         | S3-compatible media storage       | Optional. Set the bucket and credentials to persist uploads outside the application container.                 |
+| `SENTRY_DSN`                                                                                      | Production error reporting        | Optional.                                                                                                      |
 
 The checked-in `backend/db.sqlite3` is not used during normal server startup; PostgreSQL is the configured runtime database, while `manage.py test` uses an in-memory SQLite database unless `USE_POSTGRES_FOR_TESTS=1` is set.
 
@@ -263,4 +285,15 @@ Do not use `backend/sync_db.py` as a normal setup command. It manually creates t
 
 ## Deployment notes
 
-The Django development server and Vite development server are for local development, not production hosting. Production deployment requires a production-grade Django application server and frontend build/hosting, HTTPS, explicit `ALLOWED_HOSTS`, a strong private `DJANGO_SECRET_KEY`, `DEBUG=False`, secure cookie/proxy settings, configured static and uploaded-media storage, database backups, and appropriately restricted database credentials. Those deployment settings and an actual payment-gateway integration are not included in this repository.
+The current live frontend is [https://auratech-bd.vercel.app/](https://auratech-bd.vercel.app/). Its Vercel configuration builds the `frontend` directory and proxies API/media requests to `https://auratech-backend-enez.onrender.com`.
+
+For a new deployment:
+
+1. Deploy `frontend/` to Vercel and keep `VITE_API_BASE_URL` unset if the backend should be reached through same-origin rewrites.
+2. Update the `/api/(.*)` and `/media/(.*)` destinations in `frontend/vercel.json` to the public backend URL.
+3. Build `backend/` with its Dockerfile or a compatible production Python process runner.
+4. Set `DEBUG=False`, a strong `DJANGO_SECRET_KEY`, explicit `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, `CSRF_TRUSTED_ORIGINS`, `DATABASE_URL`, and the proxy setting `DRF_NUM_PROXIES=1`.
+5. Configure `REDIS_URL` for shared cache/throttle behavior and S3 credentials when uploads must persist outside the backend container.
+6. Verify `/api/health/` and a hard refresh of an SPA route after deployment.
+
+The Django development server and Vite development server are for local development, not production hosting. Production also requires HTTPS, secure cookie/proxy settings, static collection, configured uploaded-media storage, database backups, and appropriately restricted database credentials. An actual payment gateway for live card, bKash, or Nagad charging is not included.
