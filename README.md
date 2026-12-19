@@ -1,10 +1,21 @@
-# E-Commerce AI Platform
+<div align="center">
 
-AuraTech Bangladesh is a full-stack electronics storefront and store-management application. The repository contains a React/TypeScript frontend and a Django REST API backed by PostgreSQL.
+<img src="./frontend/public/assets/auratech-logo.png" alt="AuraTech Bangladesh" width="180">
 
-**Live website:** [https://auratech-bd.vercel.app/](https://auratech-bd.vercel.app/)
+# AuraTech Bangladesh
 
-The live frontend is hosted on Vercel and connects to the AuraTech Django backend through same-origin Vercel proxy routes for `/api/*` and `/media/*`.
+**A modern, AI-powered electronics shopping and store-management platform built for Bangladesh.**
+
+[![Live Website](https://img.shields.io/badge/Live%20Website-Visit%20AuraTech-111214?style=for-the-badge&logo=vercel)](https://auratech-bd.vercel.app/)
+[![React](https://img.shields.io/badge/React-19-20232A?style=for-the-badge&logo=react)](https://react.dev/)
+[![Django](https://img.shields.io/badge/Django-6.1-092E20?style=for-the-badge&logo=django&logoColor=white)](https://www.djangoproject.com/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Database-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+
+Discover hardware in Bangladeshi Taka, compare specifications, explore AI review insights, and manage every order from one polished storefront.
+
+</div>
+
+---
 
 ## Live deployment
 
