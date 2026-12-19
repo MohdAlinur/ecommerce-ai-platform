@@ -144,17 +144,29 @@ function deduplicatedGet<T = unknown>(url: string, params?: Record<string, unkno
   return reqPromise;
 }
 
+const isJsonObject = (val: unknown): val is Record<string, unknown> =>
+  typeof val === 'object' && val !== null && !Array.isArray(val);
+
 export const fetchProducts = (categorySlug?: string, search?: string, ordering?: string) =>
-  deduplicatedGet<Product[]>('/products/', { category: categorySlug, search, ordering });
+  deduplicatedGet<Product[]>('/products/', { category: categorySlug, search, ordering })
+    .then((data) => (Array.isArray(data) ? data : []));
 
 export const fetchStoreHighlights = () =>
-  deduplicatedGet<StoreHighlights>('/store-highlights/');
+  deduplicatedGet<StoreHighlights>('/store-highlights/')
+    .then((data) => (isJsonObject(data) ? data : { in_stock_products: 0, active_categories: 0, top_brands: [], average_store_rating: null }));
 
 export const fetchCategories = () =>
-  deduplicatedGet<Category[]>('/categories/');
+  deduplicatedGet<Category[]>('/categories/')
+    .then((data) => (Array.isArray(data) ? data : []));
 
 export const fetchProfile = () =>
-  deduplicatedGet<UserProfile>('/auth/profile/');
+  deduplicatedGet<UserProfile>('/auth/profile/')
+    .then((data) => {
+      if (!isJsonObject(data) || !('id' in data)) {
+        throw new Error('Unauthenticated');
+      }
+      return data;
+    });
 
 export const createProduct = (formData: FormData) =>
   api.post('/products/', formData, { headers: { 'Content-Type': 'multipart/form-data' } }).then(res => res.data);
