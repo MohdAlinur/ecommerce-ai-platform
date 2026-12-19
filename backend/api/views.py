@@ -785,7 +785,13 @@ def login_view(request):
 def auth_config_view(request):
     """Exposes public, non-secret auth client config (Google Web Client ID) to the SPA."""
     client_id = str(getattr(settings, 'GOOGLE_CLIENT_ID', '') or '').strip()
-    if client_id and 'YOUR_GOOGLE_CLIENT_ID' in client_id:
+    # Only expose valid public Google OAuth Web Client IDs; never leak a GOCSPX-* client secret
+    if (
+        not client_id
+        or 'YOUR_GOOGLE_CLIENT_ID' in client_id
+        or client_id.startswith('GOCSPX-')
+        or not client_id.endswith('.apps.googleusercontent.com')
+    ):
         client_id = ''
     response = Response({'google_client_id': client_id}, status=status.HTTP_200_OK)
     response['Cache-Control'] = 'public, max-age=300, stale-while-revalidate=600'

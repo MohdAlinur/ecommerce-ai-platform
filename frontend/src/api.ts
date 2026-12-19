@@ -16,7 +16,10 @@ export const API_BASE_URL =
 
 const rawGoogleClientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim();
 export const GOOGLE_CLIENT_ID =
-  rawGoogleClientId && !rawGoogleClientId.includes('YOUR_GOOGLE_CLIENT_ID')
+  rawGoogleClientId &&
+  !rawGoogleClientId.includes('YOUR_GOOGLE_CLIENT_ID') &&
+  !rawGoogleClientId.startsWith('GOCSPX-') &&
+  rawGoogleClientId.endsWith('.apps.googleusercontent.com')
     ? rawGoogleClientId
     : '';
 

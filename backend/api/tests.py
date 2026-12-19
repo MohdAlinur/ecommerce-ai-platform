@@ -1028,4 +1028,10 @@ class HealthAndDeploymentReadinessTests(APITestCase):
         self.assertEqual(res_empty.status_code, status.HTTP_200_OK)
         self.assertEqual(res_empty.data['google_client_id'], '')
 
+        # Never leak an accidentally pasted Google OAuth Client Secret (GOCSPX-*)
+        with self.settings(GOOGLE_CLIENT_ID='GOCSPX-accidentally-pasted-secret'):
+            res_secret = self.client.get('/api/auth/config/')
+        self.assertEqual(res_secret.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_secret.data['google_client_id'], '')
+
 
