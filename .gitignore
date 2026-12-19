@@ -6,5 +6,8 @@ dist/
 wheels/
 *.egg-info
 
-# Virtual environments
+# Virtual environments & secrets
 backend/.env
+.venv/
+*.sqlite3
+*.sqlite3-journal

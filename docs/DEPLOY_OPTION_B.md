@@ -31,7 +31,7 @@ Zero-cost, high-reliability production architecture built exclusively from perma
 
 ## Step 3: Deploy the Django Backend (Northflank or Koyeb)
 
-1. Push this repository to GitHub (`git push origin main`).
+1. Push this repository to GitHub (`git push origin master`).
 2. Create a new Web Service connected to your GitHub repo:
    - **Root / Build Context Directory:** `backend`
    - **Build Method:** Dockerfile (`backend/Dockerfile`)
