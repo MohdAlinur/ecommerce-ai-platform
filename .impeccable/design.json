@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "name": "AuraTech Bangladesh",
+  "direction": {
+    "form": "Hardware Index",
+    "seed": "seed:475f240fa28876c0"
+  },
+  "tokens": {
+    "colors": {
+      "cobalt": "#1d4ed8",
+      "cobalt-hover": "#1e40af",
+      "cobalt-tint": "#eef3ff",
+      "stone-ground": "#f6f5f1",
+      "surface-white": "#ffffff",
+      "stone-raised": "#edeae3",
+      "stone-border": "#e2dfd7",
+      "stone-border-strong": "#cfc9be",
+      "ink": "#141618",
+      "ink-secondary": "#4a4f55",
+      "ink-muted": "#666c73",
+      "positive": "#15803d",
+      "negative": "#b91c1c",
+      "warning": "#a16207"
+    },
+    "typography": {
+      "sans": "Archivo, system-ui, -apple-system, sans-serif",
+      "mono": "JetBrains Mono, ui-monospace, SFMono-Regular, monospace"
+    },
+    "rounded": {
+      "xs": "4px",
+      "sm": "6px",
+      "md": "8px",
+      "lg": "12px",
+      "xl": "16px"
+    }
+  },
+  "extensions": {
+    "motion": {
+      "easing": "cubic-bezier(0.22, 1, 0.36, 1)",
+      "fast": "150ms",
+      "enter": "320ms"
+    },
+    "shadows": {
+      "popover": "0 8px 24px rgba(20, 22, 24, 0.08)",
+      "modal": "0 16px 48px rgba(20, 22, 24, 0.16)"
+    }
+  }
+}

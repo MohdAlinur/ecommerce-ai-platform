@@ -1,5 +1,16 @@
 from django.contrib import admin
-from .models import Category, Product, Review, Order, OrderItem, CustomerProfile, DiscountCode
+from .models import (
+    AIChatCacheEntry,
+    Banner,
+    Category,
+    CustomerProfile,
+    DiscountCode,
+    Order,
+    OrderItem,
+    Product,
+    Review,
+    SupportKnowledgeBase,
+)
 
 
 class OrderItemInline(admin.TabularInline):
@@ -43,3 +54,23 @@ class CustomerProfileAdmin(admin.ModelAdmin):
 @admin.register(DiscountCode)
 class DiscountCodeAdmin(admin.ModelAdmin):
     list_display = ('code', 'discount_percent', 'is_active', 'times_used', 'usage_limit')
+
+
+@admin.register(Banner)
+class BannerAdmin(admin.ModelAdmin):
+    list_display = ('id', 'title', 'is_active', 'created_at')
+    list_filter = ('is_active', 'created_at')
+    search_fields = ('title',)
+
+
+@admin.register(SupportKnowledgeBase)
+class SupportKnowledgeBaseAdmin(admin.ModelAdmin):
+    list_display = ('id', 'title', 'topic_slug', 'is_active', 'hit_count', 'updated_at')
+    list_filter = ('is_active',)
+    search_fields = ('title', 'topic_slug', 'keywords')
+
+
+@admin.register(AIChatCacheEntry)
+class AIChatCacheEntryAdmin(admin.ModelAdmin):
+    list_display = ('id', 'question', 'hit_count', 'updated_at')
+    search_fields = ('question', 'cache_key')

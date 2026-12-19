@@ -10,6 +10,13 @@ from .models import (
 )
 
 
+def build_media_url(request, file_field):
+    if not file_field:
+        return None
+    url = file_field.url
+    return request.build_absolute_uri(url) if request else url
+
+
 class CategorySerializer(serializers.ModelSerializer):
     slug = serializers.SlugField(required=False, allow_blank=True)
     product_count = serializers.SerializerMethodField()
@@ -39,6 +46,7 @@ class CategorySerializer(serializers.ModelSerializer):
 
 class ReviewSerializer(serializers.ModelSerializer):
     product_name = serializers.ReadOnlyField(source='product.name')
+    rating = serializers.IntegerField(min_value=1, max_value=5)
 
     class Meta:
         model = Review
@@ -61,10 +69,9 @@ class ProductSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
     def get_image_display_url(self, obj):
-        request = self.context.get('request')
         if obj.image:
-            return request.build_absolute_uri(obj.image.url) if request else f"http://127.0.0.1:8000{obj.image.url}"
-        elif obj.image_url:
+            return build_media_url(self.context.get('request'), obj.image)
+        if obj.image_url:
             return obj.image_url
         return None
 
@@ -96,7 +103,7 @@ class OrderItemSerializer(serializers.ModelSerializer):
     def get_product_image(self, obj):
         if obj.product:
             if obj.product.image:
-                return f"http://127.0.0.1:8000{obj.product.image.url}"
+                return build_media_url(self.context.get('request'), obj.product.image)
             return obj.product.image_url
         return None
 
@@ -152,7 +159,7 @@ class UserSerializer(serializers.ModelSerializer):
         try:
             profile = obj.customer_profile
             if profile and profile.avatar:
-                return profile.avatar.url
+                return build_media_url(self.context.get('request'), profile.avatar)
         except ObjectDoesNotExist:
             return None
         return None
@@ -227,12 +234,8 @@ class BannerSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
     def get_image_display_url(self, obj):
-        request = self.context.get('request')
         if obj.image:
-            url = obj.image.url
-            if request:
-                return request.build_absolute_uri(url)
-            return f"http://127.0.0.1:8000{url}"
+            return build_media_url(self.context.get('request'), obj.image)
         if obj.image_url:
             return obj.image_url
         return None

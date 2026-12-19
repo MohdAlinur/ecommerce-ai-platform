@@ -1,20 +1,51 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   LayoutDashboard, Package, ShoppingCart, Users, Tag,
   Plus, Trash2, Edit2, Shield, CheckCircle, Truck, X, Upload, Download,
   Layers, Info, ListTree, ImagePlus, Box, AlertTriangle, Search, CreditCard,
-  Star, Sparkles, Bot, BookOpen
+  Star, Bot, BookOpen, Smartphone
 } from 'lucide-react';
-import type { AnalyticsData, Category, Product, UserProfile, OrderData, SupportGuide } from '../types';
+import {
+  ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Cell
+} from 'recharts';
+import { useTheme } from '../context/storeContexts';
+import { BrandLogo } from '../components/BrandLogo';
+import MetricCard from '../components/kokonutui/metric-card';
+import { TransactionList, type Transaction } from '../components/transaction-list';
+import { LabeledProgressIndicator } from '../components/labeled-progress-indicator';
+import { salesTrendToMetricData, ordersToTransactionItems } from '../utils/kokonutAdapters';
+import type {
+  AnalyticsData, Category, Product, UserProfile, OrderData,
+  SupportGuide, Review, ProductVariant
+} from '../types';
 import api, {
   fetchAdminAnalytics, fetchCategories, createCategory, createProduct,
   updateProduct, patchProduct, deleteProduct, fetchAllUsers, deleteUserAccount,
   fetchProducts, createAdminUser, bulkImportCSV, bulkDeleteProducts,
-  fetchSupportGuides, createSupportGuide, updateSupportGuide, deleteSupportGuide
+  fetchSupportGuides, createSupportGuide, updateSupportGuide, deleteSupportGuide,
+  getApiErrorMessage, resolveMediaUrl
 } from '../api';
 
+type AdminTab = 'overview' | 'orders' | 'catalog' | 'crm' | 'marketing' | 'support-kb';
+type ProductFormTab = 'vital' | 'offer' | 'variants' | 'images' | 'description';
+
+interface DiscountItem {
+  id: number;
+  code: string;
+  discount_percent: number;
+  is_active: boolean;
+  times_used: number;
+  usage_limit: number | null;
+}
+
+interface AdminSpecGroup {
+  groupName: string;
+  features: { key: string; value: string }[];
+}
+
 export const AdminDashboard: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'overview' | 'orders' | 'catalog' | 'crm' | 'marketing' | 'support-kb'>('overview');
+  const { isDark } = useTheme();
+  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -23,8 +54,8 @@ export const AdminDashboard: React.FC = () => {
   const [categories, setCategories] = useState<Category[]>([]);
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [orders, setOrders] = useState<OrderData[]>([]);
-  const [reviews, setReviews] = useState<any[]>([]);
-  const [discounts, setDiscounts] = useState<any[]>([]);
+  const [reviews, setReviews] = useState<Review[]>([]);
+  const [discounts, setDiscounts] = useState<DiscountItem[]>([]);
   const [supportGuides, setSupportGuides] = useState<SupportGuide[]>([]);
 
   const [catalogSearch, setCatalogSearch] = useState('');
@@ -38,7 +69,6 @@ export const AdminDashboard: React.FC = () => {
   const [showAddAdminModal, setShowAddAdminModal] = useState(false);
   const [newAdmin, setNewAdmin] = useState({ name: '', phone: '', email: '', password: '' });
 
-  // Customer Service FAQ Guide Modal State
   const [showGuideModal, setShowGuideModal] = useState(false);
   const [editingGuideId, setEditingGuideId] = useState<number | null>(null);
   const [guideForm, setGuideForm] = useState({
@@ -49,12 +79,12 @@ export const AdminDashboard: React.FC = () => {
   });
 
   const [selectedProductIds, setSelectedProductIds] = useState<number[]>([]);
-  const [productFormTab, setProductFormTab] = useState<'vital' | 'offer' | 'variants' | 'images' | 'description'>('vital');
+  const [productFormTab, setProductFormTab] = useState<ProductFormTab>('vital');
 
   const [showCatInput, setShowCatInput] = useState(false);
   const [newCatName, setNewCatName] = useState('');
   const [showBrandInput, setShowBrandInput] = useState(false);
-  const existingBrands = Array.from(new Set(products.map(p => p.brand).filter((b): b is string => Boolean(b) && b.trim() !== '')));
+  const existingBrands = Array.from(new Set(products.map(p => p.brand).filter((b): b is string => typeof b === 'string' && b.trim() !== '')));
 
   const defaultSpecs = [
     { groupName: 'Additional details', features: [{ key: 'Operating System', value: '' }, { key: 'RAM', value: '' }] },
@@ -75,39 +105,44 @@ export const AdminDashboard: React.FC = () => {
     specifications: defaultSpecs
   });
 
-  const loadAdminData = async () => {
-    try {
-      setLoading(true);
-      const [analyticsRes, catsRes, usersRes, prodsRes, ordersRes, reviewsRes, discountRes, guidesRes] = await Promise.all([
-        fetchAdminAnalytics(),
-        fetchCategories(),
-        fetchAllUsers(),
-        fetchProducts(),
-        api.get('/orders/').then(r => r.data),
-        api.get('/reviews/').then(r => r.data),
-        api.get('/discounts/').then(r => r.data),
-        fetchSupportGuides().catch(() => [])
-      ]);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const loadAdminData = () => setRefreshTick(t => t + 1);
 
-      setData(analyticsRes);
-      setCategories(catsRes);
-      setUsers(usersRes);
-      setProducts(prodsRes);
-      setOrders(ordersRes);
-      setReviews(reviewsRes);
-      setDiscounts(discountRes);
-      setSupportGuides(guidesRes);
-      setError(null);
-      window.dispatchEvent(new CustomEvent('catalog-updated'));
-    } catch {
-      setError('Access Denied: Administrator privileges are required to view this console.');
-    } finally {
-      setLoading(false);
-    }
-  };
+  useEffect(() => {
+    let cancelled = false;
+    const fetchAll = async () => {
+      try {
+        const [analyticsRes, catsRes, usersRes, prodsRes, ordersRes, reviewsRes, discountRes, guidesRes] = await Promise.all([
+          fetchAdminAnalytics(),
+          fetchCategories() as Promise<Category[]>,
+          fetchAllUsers(),
+          fetchProducts() as Promise<Product[]>,
+          api.get<OrderData[]>('/orders/').then(r => r.data),
+          api.get<Review[]>('/reviews/').then(r => r.data),
+          api.get<DiscountItem[]>('/discounts/').then(r => r.data),
+          fetchSupportGuides().catch(() => [])
+        ]);
+        if (cancelled) return;
 
-  useEffect(() => { loadAdminData(); }, []);
-  useEffect(() => { setSelectedProductIds([]); }, [activeTab]);
+        setData(analyticsRes);
+        setCategories(catsRes);
+        setUsers(usersRes);
+        setProducts(prodsRes);
+        setOrders(ordersRes);
+        setReviews(reviewsRes);
+        setDiscounts(discountRes);
+        setSupportGuides(guidesRes);
+        setError(null);
+        window.dispatchEvent(new CustomEvent('catalog-updated'));
+      } catch {
+        if (!cancelled) setError('Administrator privileges are required to view this console.');
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    void fetchAll();
+    return () => { cancelled = true; };
+  }, [refreshTick]);
 
   const handleInlineCreateCategory = async () => {
     if (!newCatName.trim()) return;
@@ -150,9 +185,17 @@ export const AdminDashboard: React.FC = () => {
       is_featured: Boolean(p.is_featured),
       image_url: p.image_url || '',
       image_gallery: p.image_gallery || [],
-      variants: p.variants ? p.variants.map((v: any) => ({ name: v.name, options: v.options.join(', ') })) : [],
+      variants: p.variants ? p.variants.map((v: ProductVariant) => ({ name: v.name, options: v.options.join(', ') })) : [],
       key_features_text: featuresStr,
-      specifications: Array.isArray(p.specifications) && p.specifications.length > 0 ? (p.specifications as any) : defaultSpecs
+      specifications: Array.isArray(p.specifications) && p.specifications.length > 0
+        ? p.specifications.map((g): AdminSpecGroup => ({
+            groupName: g.groupName || g.group || '',
+            features: (g.features || g.attributes || []).map(f => ({
+              key: f.key || f.name || '',
+              value: f.value || ''
+            }))
+          }))
+        : defaultSpecs
     });
     if (p.brand && !existingBrands.includes(p.brand)) setShowBrandInput(true);
     setProductFormTab('vital');
@@ -160,11 +203,11 @@ export const AdminDashboard: React.FC = () => {
   };
 
   const handleDeleteProduct = async (id: number) => {
-    if (!confirm('Delete this product? If it is the last product in its category, the empty category will also be deleted automatically.')) return;
+    if (!confirm('Delete this product? If it is the last product in its category, the empty category will also be removed.')) return;
     try {
       const res = await deleteProduct(id);
       if (res?.category_auto_deleted && res?.deleted_category_name) {
-        alert(`Product deleted. Category "${res.deleted_category_name}" had 0 remaining products and was automatically removed.`);
+        alert(`Product deleted. Empty category "${res.deleted_category_name}" was removed.`);
       }
       loadAdminData();
     } catch {
@@ -174,16 +217,16 @@ export const AdminDashboard: React.FC = () => {
 
   const handleBulkDelete = async () => {
     if (selectedProductIds.length === 0) return;
-    if (!confirm(`Permanently delete ${selectedProductIds.length} selected products? Any categories left empty will also be automatically deleted.`)) return;
+    if (!confirm(`Delete ${selectedProductIds.length} selected products? Any categories left empty will also be removed.`)) return;
     try {
       const res = await bulkDeleteProducts(selectedProductIds);
       if (res?.deleted_categories?.length > 0) {
-        alert(`Deleted products and automatically removed empty categories: ${res.deleted_categories.join(', ')}`);
+        alert(`Deleted products and removed empty categories: ${res.deleted_categories.join(', ')}`);
       }
       setSelectedProductIds([]);
       loadAdminData();
     } catch {
-      alert('Failed to execute bulk deletion.');
+      alert('Failed to delete selected products.');
     }
   };
 
@@ -199,25 +242,30 @@ export const AdminDashboard: React.FC = () => {
 
   const handleDownloadCSV = () => {
     if (products.length === 0) return alert('No products available to export.');
+    const escapeCsvCell = (raw: unknown): string => {
+      const str = String(raw ?? '');
+      const neutralized = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+      return `"${neutralized.replace(/"/g, '""')}"`;
+    };
     const headers = ['id', 'name', 'brand', 'product_code', 'category', 'regular_price', 'discount_price', 'stock', 'is_featured', 'description', 'image_url', 'images', 'features', 'variants', 'specifications'];
     const csvRows = [headers.join(',')];
     products.forEach(p => {
       const row = [
         p.id,
-        `"${(p.name || '').replace(/"/g, '""')}"`,
-        `"${(p.brand || '').replace(/"/g, '""')}"`,
-        `"${(p.product_code || '').replace(/"/g, '""')}"`,
-        `"${(p.category_name || '').replace(/"/g, '""')}"`,
+        escapeCsvCell(p.name || ''),
+        escapeCsvCell(p.brand || ''),
+        escapeCsvCell(p.product_code || ''),
+        escapeCsvCell(p.category_name || ''),
         p.regular_price || 0,
         p.cash_discount_price || 0,
         p.stock || 0,
         p.is_featured ? 'True' : 'False',
-        `"${(p.description || '').replace(/"/g, '""')}"`,
-        `"${(p.image_url || '').replace(/"/g, '""')}"`,
-        `"${JSON.stringify(p.image_gallery || []).replace(/"/g, '""')}"`,
-        `"${JSON.stringify(p.key_features || []).replace(/"/g, '""')}"`,
-        `"${JSON.stringify(p.variants || []).replace(/"/g, '""')}"`,
-        `"${JSON.stringify(p.specifications || []).replace(/"/g, '""')}"`
+        escapeCsvCell(p.description || ''),
+        escapeCsvCell(p.image_url || ''),
+        escapeCsvCell(JSON.stringify(p.image_gallery || [])),
+        escapeCsvCell(JSON.stringify(p.key_features || [])),
+        escapeCsvCell(JSON.stringify(p.variants || [])),
+        escapeCsvCell(JSON.stringify(p.specifications || []))
       ];
       csvRows.push(row.join(','));
     });
@@ -234,10 +282,10 @@ export const AdminDashboard: React.FC = () => {
 
   const handleCsvUploadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!csvFile) return alert('Please select a CSV file.');
+    if (!csvFile) return alert('Select a CSV file first.');
     try {
       await bulkImportCSV(csvFile);
-      alert('Products successfully imported via CSV!');
+      alert('Products imported from CSV.');
       setShowCsvModal(false);
       setCsvFile(null);
       loadAdminData();
@@ -255,7 +303,7 @@ export const AdminDashboard: React.FC = () => {
       await api.patch(`/orders/${orderId}/`, payload);
       loadAdminData();
     } catch {
-      alert('Failed to update order status');
+      alert('Failed to update order status.');
     }
   };
 
@@ -280,21 +328,13 @@ export const AdminDashboard: React.FC = () => {
       await api.patch(`/reviews/${reviewId}/`, { is_approved });
       loadAdminData();
     } catch {
-      alert('Failed to moderate review');
+      alert('Failed to moderate review.');
     }
   };
 
-  // ============================================================================
-  // CUSTOMER SERVICE FAQ GUIDE HANDLERS
-  // ============================================================================
   const handleOpenNewGuideModal = () => {
     setEditingGuideId(null);
-    setGuideForm({
-      title: '',
-      keywords: '',
-      response_markdown: '',
-      is_active: true
-    });
+    setGuideForm({ title: '', keywords: '', response_markdown: '', is_active: true });
     setShowGuideModal(true);
   };
 
@@ -312,7 +352,7 @@ export const AdminDashboard: React.FC = () => {
   const handleSaveSupportGuide = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!guideForm.title.trim() || !guideForm.keywords.trim() || !guideForm.response_markdown.trim()) {
-      return alert('Please fill in the title, trigger keywords, and step-by-step response.');
+      return alert('Fill in the title, trigger keywords, and response text.');
     }
     try {
       if (editingGuideId !== null) {
@@ -324,7 +364,7 @@ export const AdminDashboard: React.FC = () => {
       const updated = await fetchSupportGuides();
       setSupportGuides(updated);
     } catch {
-      alert('Failed to save Customer Service guide.');
+      alert('Failed to save support guide.');
     }
   };
 
@@ -333,12 +373,12 @@ export const AdminDashboard: React.FC = () => {
       const updated = await updateSupportGuide(guide.id, { is_active: !guide.is_active });
       setSupportGuides(prev => prev.map(g => (g.id === guide.id ? updated : g)));
     } catch {
-      alert('Failed to toggle guide status.');
+      alert('Failed to update guide status.');
     }
   };
 
   const handleDeleteSupportGuide = async (id: number) => {
-    if (!confirm('Delete this Customer Service FAQ guide?')) return;
+    if (!confirm('Delete this support guide?')) return;
     try {
       await deleteSupportGuide(id);
       setSupportGuides(prev => prev.filter(g => g.id !== id));
@@ -356,8 +396,12 @@ export const AdminDashboard: React.FC = () => {
     formData.append('product_code', newProd.product_code);
     formData.append('is_featured', newProd.is_featured ? 'true' : 'false');
 
-    const finalDesc = newProd.whats_in_box
-      ? `${newProd.description}\n\n<b>What is in the box?</b>\n<ul><li>${newProd.whats_in_box.replace(/\n/g, '</li><li>')}</li></ul>`
+    const boxLines = newProd.whats_in_box
+      .split('\n')
+      .map(line => line.trim())
+      .filter(Boolean);
+    const finalDesc = boxLines.length > 0
+      ? `${newProd.description.trim()}\n\nWhat is in the box:\n${boxLines.map(line => `- ${line}`).join('\n')}`
       : newProd.description;
     formData.append('description', finalDesc);
     formData.append('cash_discount_price', newProd.cash_discount_price);
@@ -380,21 +424,27 @@ export const AdminDashboard: React.FC = () => {
       setShowAddModal(false);
       loadAdminData();
     } catch {
-      alert('Error saving product. Please verify all fields.');
+      alert('Error saving product. Verify all required fields.');
     }
   };
 
-  const addSpecGroup = () => setNewProd({ ...newProd, specifications: [...newProd.specifications, { groupName: 'New Group', features: [{ key: '', value: '' }] }] });
+  const addSpecGroup = () => setNewProd({ ...newProd, specifications: [...newProd.specifications, { groupName: 'New group', features: [{ key: '', value: '' }] }] });
   const removeSpecGroup = (idx: number) => setNewProd({ ...newProd, specifications: newProd.specifications.filter((_, i) => i !== idx) });
   const addSpecFeature = (idx: number) => {
-    const updated = [...newProd.specifications];
-    updated[idx].features.push({ key: '', value: '' });
-    setNewProd({ ...newProd, specifications: updated });
+    setNewProd(prev => ({
+      ...prev,
+      specifications: prev.specifications.map((g, i) =>
+        i === idx ? { ...g, features: [...g.features, { key: '', value: '' }] } : g
+      ),
+    }));
   };
   const removeSpecFeature = (gIdx: number, fIdx: number) => {
-    const updated = [...newProd.specifications];
-    updated[gIdx].features = updated[gIdx].features.filter((_, i) => i !== fIdx);
-    setNewProd({ ...newProd, specifications: updated });
+    setNewProd(prev => ({
+      ...prev,
+      specifications: prev.specifications.map((g, i) =>
+        i === gIdx ? { ...g, features: g.features.filter((_, fi) => fi !== fIdx) } : g
+      ),
+    }));
   };
 
   const addVariant = () => setNewProd({ ...newProd, variants: [...newProd.variants, { name: '', options: '' }] });
@@ -418,68 +468,151 @@ export const AdminDashboard: React.FC = () => {
   const filteredOrders = orders.filter(o => (orderFilter === 'ALL' ? true : o.status === orderFilter));
   const totalZeroTokenHits = supportGuides.reduce((sum, g) => sum + (g.hit_count || 0), 0);
 
-  if (loading) return <div className="p-24 text-center font-bold text-slate-500">Loading Enterprise Admin Console...</div>;
-  if (error) return <div className="p-24 text-center font-bold text-rose-600">{error}</div>;
+  const tabTitles: Record<typeof activeTab, { title: string; subtitle: string }> = {
+    overview: { title: 'Store overview', subtitle: 'Revenue, order queue, and inventory status' },
+    orders: { title: 'Orders', subtitle: 'Fulfillment, dispatch tracking, and cancellations' },
+    catalog: { title: 'Catalog', subtitle: 'Inventory levels, pricing, specs, and CSV import' },
+    crm: { title: 'Customers', subtitle: 'Registered accounts and staff administrators' },
+    marketing: { title: 'Promos & reviews', subtitle: 'Discount codes and buyer review moderation' },
+    'support-kb': { title: 'Support knowledge base', subtitle: 'PostgreSQL guides served directly with 0 AI tokens' },
+  };
+
+  const inputClass =
+    'w-full border border-stone-border bg-stone-ground px-3 py-2 rounded-[8px] text-base sm:text-xs text-ink placeholder:text-ink-muted focus:bg-surface focus:outline-none focus:border-cobalt transition-colors';
+  const labelClass = 'block text-xs font-medium text-ink-secondary mb-1.5';
+
+  const salesTrend = data?.sales_trend;
+  const metricData = useMemo(
+    () => (salesTrend ? salesTrendToMetricData(salesTrend) : []),
+    [salesTrend]
+  );
+
+  const recentTransactions: Transaction[] = useMemo(
+    () =>
+      ordersToTransactionItems(orders.slice(0, 5)).map(item => ({
+        id: item.id,
+        name: item.name,
+        category: item.category,
+        amount: item.amount,
+        date: item.date,
+        time: item.time,
+        transactionId: item.transactionId,
+        paymentMethod: item.paymentMethod,
+        cardNumber: item.cardNumber,
+        cardType: item.cardType,
+        icon:
+          item.methodKey === 'card' ? (
+            <CreditCard className="w-4 h-4" />
+          ) : item.methodKey === 'cod' ? (
+            <Truck className="w-4 h-4" />
+          ) : (
+            <Smartphone className="w-4 h-4" />
+          ),
+      })),
+    [orders]
+  );
+
+  if (loading) {
+    return (
+      <div className="min-h-[70vh] flex flex-col items-center justify-center px-4">
+        <LabeledProgressIndicator
+          labels={['Loading analytics...', 'Syncing catalog inventory...', 'Fetching order queue...']}
+          progress="68%"
+        />
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="max-w-md mx-auto py-24 px-4 text-center">
+        <Shield className="w-8 h-8 text-negative mx-auto mb-3" />
+        <h2 className="text-lg font-medium text-ink">Access denied</h2>
+        <p className="text-sm text-ink-secondary mt-1">{error}</p>
+      </div>
+    );
+  }
+
+  const peakRev = data?.sales_trend ? Math.max(...data.sales_trend.map(d => d.revenue), 0) : 0;
 
   return (
-    <div className="flex flex-col md:flex-row flex-1 w-full bg-slate-50/70 font-sans min-h-[85vh]">
-      {/* Minimalist Sidebar */}
-      <aside className="w-full md:w-60 bg-slate-950 text-slate-400 flex flex-col shrink-0 border-r border-slate-900">
-        <div className="p-6 border-b border-slate-900 hidden md:block">
-          <h2 className="text-lg font-black text-white tracking-tight">Aura Console</h2>
-          <span className="text-[10px] text-indigo-400 font-bold uppercase tracking-widest">Store Management</span>
+    <div className="flex flex-col md:flex-row flex-1 w-full bg-stone-ground font-sans min-h-[85vh]">
+      {/* Carbon Operations Sidebar */}
+      <aside className="w-full md:w-60 bg-[#141618] dark:bg-surface text-white/75 dark:text-ink-secondary flex flex-col shrink-0 border-r border-white/10 dark:border-stone-border">
+        <div className="px-5 py-4 border-b border-white/10 dark:border-stone-border hidden md:block">
+          <BrandLogo size="sm" onDark subtitle="Store operations" />
         </div>
 
-        <nav className="flex flex-row md:flex-col overflow-x-auto p-2 md:p-3.5 gap-1.5 no-scrollbar">
-          {[
-            { id: 'overview', icon: LayoutDashboard, label: 'Analytics' },
-            { id: 'orders', icon: ShoppingCart, label: `Orders (${orders.length})` },
-            { id: 'catalog', icon: Package, label: `Catalog (${products.length})` },
-            { id: 'crm', icon: Users, label: `Customers (${users.length})` },
-            { id: 'marketing', icon: Tag, label: 'Promos & Reviews' },
-            { id: 'support-kb', icon: Bot, label: `AI Support KB (${supportGuides.length})` },
-          ].map(item => (
-            <button
-              key={item.id}
-              onClick={() => setActiveTab(item.id as any)}
-              className={`flex-shrink-0 md:w-full flex items-center gap-3 px-4 py-3 rounded-2xl text-xs font-bold transition-all ${
-                activeTab === item.id ? 'bg-white text-slate-950 shadow-sm' : 'hover:bg-slate-900 hover:text-white'
-              }`}
-            >
-              <item.icon className="w-4 h-4" />
-              <span className="whitespace-nowrap">{item.label}</span>
-            </button>
-          ))}
+        <nav className="flex flex-row md:flex-col overflow-x-auto p-2 md:p-3 gap-1 no-scrollbar">
+          {([
+            { id: 'overview' as const, icon: LayoutDashboard, label: 'Overview' },
+            { id: 'orders' as const, icon: ShoppingCart, label: 'Orders', count: orders.length },
+            { id: 'catalog' as const, icon: Package, label: 'Catalog', count: products.length },
+            { id: 'crm' as const, icon: Users, label: 'Customers', count: users.length },
+            { id: 'marketing' as const, icon: Tag, label: 'Promos & reviews' },
+            { id: 'support-kb' as const, icon: Bot, label: 'Support KB', count: supportGuides.length },
+          ]).map(item => {
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => {
+                  setActiveTab(item.id);
+                  setSelectedProductIds([]);
+                }}
+                className={`shrink-0 md:w-full flex items-center gap-2.5 px-3 h-9 rounded-[8px] text-[13px] font-medium transition-colors ${
+                  active
+                    ? 'bg-primary text-primary-foreground shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]'
+                    : 'text-white/70 hover:bg-white/10 hover:text-white dark:text-ink-secondary dark:hover:bg-stone-raised dark:hover:text-ink'
+                }`}
+              >
+                <item.icon className="w-4 h-4 shrink-0" />
+                <span className="whitespace-nowrap">{item.label}</span>
+                {item.count !== undefined && (
+                  <span className={`ml-auto font-mono tabular-nums text-[11px] ${active ? 'text-white/90' : 'text-white/65 dark:text-ink-muted'}`}>
+                    {item.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </nav>
       </aside>
 
-      {/* Main Content */}
-      <main className="flex-1 p-4 sm:p-6 md:p-8 overflow-y-auto w-full space-y-6">
+      {/* Main Fluid Content */}
+      <div className="flex-1 p-4 sm:p-6 md:p-8 overflow-y-auto w-full max-w-[1440px] space-y-6">
         {/* Top Header */}
-        <header className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
+        <header className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 pb-4 border-b border-stone-border">
           <div>
-            <h1 className="text-2xl font-black text-slate-900 capitalize tracking-tight">
-              {activeTab === 'support-kb' ? 'AI Customer Service Knowledge Base' : activeTab}
+            <h1 className="text-2xl font-medium text-ink tracking-[-0.02em]">
+              {tabTitles[activeTab].title}
             </h1>
-            <p className="text-xs text-slate-500">
-              {activeTab === 'support-kb'
-                ? 'Manage step-by-step website guides served directly from PostgreSQL using 0 AI tokens'
-                : 'Real-time store operations and database management'}
+            <p className="text-sm text-ink-secondary mt-0.5">
+              {tabTitles[activeTab].subtitle}
             </p>
           </div>
 
           {activeTab === 'catalog' && (
-            <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
+            <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
               {selectedProductIds.length > 0 && (
-                <button onClick={handleBulkDelete} className="bg-rose-600 hover:bg-rose-700 text-white px-4 py-2.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition shadow-sm">
-                  <Trash2 className="w-3.5 h-3.5" /> Delete Selected ({selectedProductIds.length})
+                <button
+                  onClick={handleBulkDelete}
+                  className="bg-[#d1242f] hover:bg-[#b51d27] text-white px-3.5 h-9 rounded-[8px] text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Delete ({selectedProductIds.length})
                 </button>
               )}
-              <button onClick={handleDownloadCSV} className="bg-white border border-slate-200 hover:border-slate-300 text-slate-800 px-4 py-2.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition shadow-sm">
-                <Download className="w-3.5 h-3.5" /> Export CSV
+              <button
+                onClick={handleDownloadCSV}
+                className="bg-surface border border-stone-border hover:border-stone-border-strong text-ink px-3.5 h-9 rounded-[8px] text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5 text-ink-muted" /> Export CSV
               </button>
-              <button onClick={() => setShowCsvModal(true)} className="bg-white border border-slate-200 hover:border-slate-300 text-slate-800 px-4 py-2.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition shadow-sm">
-                <Upload className="w-3.5 h-3.5" /> Import CSV
+              <button
+                onClick={() => setShowCsvModal(true)}
+                className="bg-surface border border-stone-border hover:border-stone-border-strong text-ink px-3.5 h-9 rounded-[8px] text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+              >
+                <Upload className="w-3.5 h-3.5 text-ink-muted" /> Import CSV
               </button>
               <button
                 onClick={() => {
@@ -492,22 +625,28 @@ export const AdminDashboard: React.FC = () => {
                   });
                   setShowAddModal(true);
                 }}
-                className="bg-slate-900 hover:bg-slate-800 text-white px-5 py-2.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition shadow-sm"
+                className="bg-primary hover:bg-primary-hover text-primary-foreground px-4 h-9 rounded-[8px] text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
               >
-                <Plus className="w-3.5 h-3.5" /> Add Product
+                <Plus className="w-3.5 h-3.5" /> Add product
               </button>
             </div>
           )}
 
           {activeTab === 'crm' && (
-            <button onClick={() => setShowAddAdminModal(true)} className="bg-slate-900 hover:bg-slate-800 text-white px-5 py-2.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition shadow-sm">
-              <Shield className="w-3.5 h-3.5" /> Add Staff Admin
+            <button
+              onClick={() => setShowAddAdminModal(true)}
+              className="bg-primary hover:bg-primary-hover text-primary-foreground px-4 h-9 rounded-[8px] text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+            >
+              <Shield className="w-3.5 h-3.5" /> Add staff admin
             </button>
           )}
 
           {activeTab === 'support-kb' && (
-            <button onClick={handleOpenNewGuideModal} className="bg-slate-900 hover:bg-slate-800 text-white px-5 py-2.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition shadow-sm">
-              <Plus className="w-3.5 h-3.5" /> Add Support FAQ Guide
+            <button
+              onClick={handleOpenNewGuideModal}
+              className="bg-primary hover:bg-primary-hover text-primary-foreground px-4 h-9 rounded-[8px] text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" /> Add support guide
             </button>
           )}
         </header>
@@ -515,69 +654,152 @@ export const AdminDashboard: React.FC = () => {
         {/* TAB 1: OVERVIEW */}
         {activeTab === 'overview' && data && (
           <div className="space-y-6">
-            <div className="grid grid-cols-2 lg:grid-cols-6 gap-4">
-              <div className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Revenue</span>
-                <h3 className="text-2xl font-black text-slate-900 mt-1">৳{data.metrics.total_revenue.toLocaleString()}</h3>
+            {/* 4 Clean Stat Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-surface p-5 rounded-[12px] border border-stone-border">
+                <div className="text-xs text-ink-muted">Collected revenue</div>
+                <div className="text-[28px] font-mono tabular-nums font-medium text-ink leading-none mt-2">
+                  ৳{data.metrics.total_revenue.toLocaleString()}
+                </div>
+                <div className="text-xs text-ink-secondary mt-2">Paid & delivered orders</div>
               </div>
-              <div className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Total Orders</span>
-                <h3 className="text-2xl font-black text-slate-900 mt-1">{data.metrics.total_orders}</h3>
-              </div>
-              <div className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm">
-                <span className="text-[10px] font-bold text-amber-500 uppercase tracking-widest">Pending Orders</span>
-                <h3 className="text-2xl font-black text-amber-600 mt-1">{data.metrics.pending_orders ?? 0}</h3>
-              </div>
-              <div className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Products</span>
-                <h3 className="text-2xl font-black text-slate-900 mt-1">{data.metrics.total_products}</h3>
-              </div>
-              <div className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Categories</span>
-                <h3 className="text-2xl font-black text-slate-900 mt-1">{categories.length}</h3>
-              </div>
-              <div className="bg-rose-50 p-5 rounded-3xl border border-rose-100 shadow-sm">
-                <span className="text-[10px] font-bold text-rose-500 uppercase tracking-widest">Low Stock (&lt;5)</span>
-                <h3 className="text-2xl font-black text-rose-600 mt-1 flex items-center gap-1.5">
-                  {data.metrics.low_stock_alerts ?? 0} <AlertTriangle className="w-5 h-5" />
-                </h3>
-              </div>
-            </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              <div className="lg:col-span-2 bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
-                <h3 className="text-sm font-black text-slate-900 uppercase tracking-wider mb-4">Last 7 Days Revenue Trend</h3>
-                <div className="grid grid-cols-7 gap-2 items-end h-44 pt-6 border-b border-slate-100 pb-2">
-                  {data.sales_trend.map((day, idx) => {
-                    const maxRev = Math.max(...data.sales_trend.map(d => d.revenue), 1);
-                    const heightPct = Math.max(8, Math.round((day.revenue / maxRev) * 100));
-                    return (
-                      <div key={idx} className="flex flex-col items-center justify-end h-full gap-1.5">
-                        <span className="text-[10px] font-bold text-slate-500">৳{day.revenue > 999 ? `${(day.revenue / 1000).toFixed(1)}k` : day.revenue}</span>
-                        <div className="w-full max-w-[36px] bg-slate-900 rounded-t-xl transition-all" style={{ height: `${heightPct}%` }}></div>
-                        <span className="text-[10px] font-bold text-slate-400">{day.date}</span>
-                      </div>
-                    );
-                  })}
+              <div className="bg-surface p-5 rounded-[12px] border border-stone-border">
+                <div className="text-xs text-ink-muted">Total orders</div>
+                <div className="text-[28px] font-mono tabular-nums font-medium text-ink leading-none mt-2">
+                  {data.metrics.total_orders}
+                </div>
+                <div className="text-xs text-ink-secondary mt-2 font-mono tabular-nums">
+                  {data.metrics.pending_orders ?? 0} pending action
                 </div>
               </div>
 
-              <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
-                <h3 className="text-sm font-black text-slate-900 uppercase tracking-wider mb-4">Top Selling Products</h3>
+              <div className="bg-surface p-5 rounded-[12px] border border-stone-border">
+                <div className="text-xs text-ink-muted">Catalog inventory</div>
+                <div className="text-[28px] font-mono tabular-nums font-medium text-ink leading-none mt-2">
+                  {data.metrics.total_products}
+                </div>
+                <div className="text-xs text-ink-secondary mt-2 font-mono tabular-nums">
+                  Across {categories.length} categories
+                </div>
+              </div>
+
+              <div className={`p-5 rounded-[12px] border ${
+                (data.metrics.low_stock_alerts ?? 0) > 0
+                  ? 'bg-negative-tint border-negative/25'
+                  : 'bg-surface border-stone-border'
+              }`}>
+                <div className={`text-xs ${(data.metrics.low_stock_alerts ?? 0) > 0 ? 'text-negative' : 'text-ink-muted'}`}>
+                  Low stock (&lt;5 units)
+                </div>
+                <div className={`text-[28px] font-mono tabular-nums font-medium leading-none mt-2 flex items-center gap-2 ${
+                  (data.metrics.low_stock_alerts ?? 0) > 0 ? 'text-negative' : 'text-ink'
+                }`}>
+                  <span>{data.metrics.low_stock_alerts ?? 0}</span>
+                  {(data.metrics.low_stock_alerts ?? 0) > 0 && <AlertTriangle className="w-5 h-5" />}
+                </div>
+                <div className="text-xs text-ink-secondary mt-2 font-mono tabular-nums">
+                  {data.metrics.out_of_stock_products ?? 0} out of stock
+                </div>
+              </div>
+            </div>
+
+            {/* Interactive Revenue Trajectory + Recent Orders Feed */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+              <MetricCard
+                label="Revenue trajectory"
+                data={metricData}
+                segments={['Daily revenue']}
+                periods={[3, 7]}
+                defaultPeriod={7}
+                currencySymbol="৳"
+                events={[]}
+                className="max-w-none"
+              />
+
+              <TransactionList
+                transactions={recentTransactions}
+                title="Recent orders"
+                onViewAll={() => setActiveTab('orders')}
+              />
+            </div>
+
+            {/* 2/3 Primary Recharts Chart + 1/3 Ranked List */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+              <div className="lg:col-span-2 bg-surface p-6 rounded-[12px] border border-stone-border">
+                <div className="flex items-baseline justify-between mb-5">
+                  <div>
+                    <h2 className="text-base font-medium text-ink">Last 7 days revenue</h2>
+                    <p className="text-xs text-ink-muted mt-0.5">Daily BDT order volume excluding cancellations</p>
+                  </div>
+                  <span className="text-xs font-mono tabular-nums text-ink-muted">BDT (৳)</span>
+                </div>
+
+                <div className="h-[280px] w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={data.sales_trend} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={isDark ? '#2e3035' : '#dce1e7'} />
+                      <XAxis
+                        dataKey="date"
+                        axisLine={false}
+                        tickLine={false}
+                        tick={{ fill: isDark ? '#8a8d93' : '#5b6066', fontSize: 11, fontFamily: 'JetBrains Mono' }}
+                      />
+                      <YAxis
+                        axisLine={false}
+                        tickLine={false}
+                        tick={{ fill: isDark ? '#8a8d93' : '#5b6066', fontSize: 11, fontFamily: 'JetBrains Mono' }}
+                        tickFormatter={(val: number) => (val >= 1000 ? `${(val / 1000).toFixed(0)}k` : String(val))}
+                      />
+                      <Tooltip
+                        cursor={{ fill: isDark ? '#28292c' : '#f2f4f6' }}
+                        contentStyle={{
+                          backgroundColor: isDark ? '#28292c' : '#111315',
+                          border: isDark ? '1px solid #3c3f46' : 'none',
+                          borderRadius: '8px',
+                          color: '#ffffff',
+                          fontSize: '12px',
+                          fontFamily: 'JetBrains Mono'
+                        }}
+                        formatter={(value) => [`৳${Number(value ?? 0).toLocaleString()}`, 'Revenue']}
+                      />
+                      <Bar dataKey="revenue" radius={[4, 4, 0, 0]} maxBarSize={42}>
+                        {data.sales_trend.map((entry, idx) => (
+                          <Cell
+                            key={idx}
+                            fill={
+                              peakRev > 0 && entry.revenue === peakRev
+                                ? (isDark ? '#2694fe' : '#0064e0')
+                                : (isDark ? '#6e747c' : '#111315')
+                            }
+                          />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              <div className="bg-surface p-6 rounded-[12px] border border-stone-border flex flex-col">
+                <h2 className="text-base font-medium text-ink mb-1">Top selling products</h2>
+                <p className="text-xs text-ink-muted mb-5">Ranked by units sold</p>
+
                 {data.top_selling_products && data.top_selling_products.length > 0 ? (
-                  <div className="space-y-3">
+                  <div className="divide-y divide-stone-border">
                     {data.top_selling_products.map((tp, i) => (
-                      <div key={i} className="flex items-center justify-between text-xs p-2.5 rounded-2xl bg-slate-50">
-                        <div className="min-w-0 pr-2">
-                          <p className="font-bold text-slate-900 truncate">{tp.name}</p>
-                          <p className="text-[10px] text-slate-400">{tp.units_sold} units sold</p>
+                      <div key={i} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0 text-xs">
+                        <div className="min-w-0">
+                          <p className="font-medium text-ink truncate">{tp.name}</p>
+                          <p className="text-ink-muted font-mono tabular-nums mt-0.5">{tp.units_sold} units</p>
                         </div>
-                        <span className="font-black text-slate-900 shrink-0">৳{tp.revenue.toLocaleString()}</span>
+                        <span className="font-mono tabular-nums font-medium text-ink shrink-0">
+                          ৳{tp.revenue.toLocaleString()}
+                        </span>
                       </div>
                     ))}
                   </div>
                 ) : (
-                  <p className="text-xs text-slate-400 py-8 text-center">No sales recorded yet.</p>
+                  <p className="text-xs text-ink-muted py-12 text-center my-auto">No sales recorded yet.</p>
                 )}
               </div>
             </div>
@@ -587,108 +809,132 @@ export const AdminDashboard: React.FC = () => {
         {/* TAB 2: ORDERS */}
         {activeTab === 'orders' && (
           <div className="space-y-4">
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-1.5">
               {['ALL', 'PENDING', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED'].map(st => (
                 <button
                   key={st}
                   onClick={() => setOrderFilter(st)}
-                  className={`px-4 py-2 rounded-full text-xs font-bold transition ${
-                    orderFilter === st ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-600'
+                  className={`px-3 h-8 rounded-[6px] text-xs font-medium border transition-colors ${
+                    orderFilter === st
+                      ? 'bg-primary border-primary text-primary-foreground'
+                      : 'bg-surface border-stone-border text-ink-secondary hover:border-stone-border-strong hover:text-ink'
                   }`}
                 >
-                  {st}
+                  {st === 'ALL' ? 'All statuses' : st.charAt(0) + st.slice(1).toLowerCase()}
                 </button>
               ))}
             </div>
 
-            <div className="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden overflow-x-auto">
+            <div className="bg-surface rounded-[12px] border border-stone-border overflow-hidden overflow-x-auto">
               <table className="w-full text-left text-xs min-w-[900px]">
-                <thead className="bg-slate-50 text-slate-500 border-b border-slate-100 uppercase tracking-wider text-[10px]">
+                <thead className="bg-stone-ground text-ink-secondary border-b border-stone-border">
                   <tr>
-                    <th className="p-4 font-bold">Order / TrxID</th>
-                    <th className="p-4 font-bold">Customer & Shipping</th>
-                    <th className="p-4 font-bold">Payment & Card / bKash Info</th>
-                    <th className="p-4 font-bold">Items & Total</th>
-                    <th className="p-4 font-bold">Status</th>
-                    <th className="p-4 font-bold text-right">Fulfillment Actions</th>
+                    <th className="p-4 font-medium">Order</th>
+                    <th className="p-4 font-medium">Recipient & address</th>
+                    <th className="p-4 font-medium">Payment</th>
+                    <th className="p-4 font-medium">Items & total</th>
+                    <th className="p-4 font-medium">Status</th>
+                    <th className="p-4 font-medium text-right">Fulfillment</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-stone-border">
                   {filteredOrders.map(order => (
-                    <tr key={order.id} className="hover:bg-slate-50/50 transition align-top">
+                    <tr key={order.id} className="hover:bg-stone-ground/50 transition-colors align-top">
                       <td className="p-4">
-                        <strong className="text-slate-900 text-sm block">#{order.id}</strong>
-                        <span className="font-mono text-[10px] text-slate-500 block">{order.transaction_id}</span>
-                        <span className="text-[10px] text-slate-400">{new Date(order.created_at).toLocaleDateString()}</span>
+                        <div className="font-mono tabular-nums font-medium text-ink text-sm">#{order.id}</div>
+                        <div className="font-mono text-[11px] text-ink-muted mt-0.5">{order.transaction_id}</div>
+                        <div className="text-[11px] text-ink-muted mt-0.5">{new Date(order.created_at).toLocaleDateString()}</div>
                       </td>
                       <td className="p-4">
-                        <strong className="text-slate-900 block">{order.customer_name}</strong>
-                        <span className="text-slate-500 block">{order.customer_email}</span>
-                        <span className="text-slate-700 font-bold block">{order.phone}</span>
-                        <span className="text-slate-500 text-[11px] block mt-1 max-w-xs">{order.shipping_address}, {order.city}</span>
+                        <div className="font-medium text-ink">{order.customer_name}</div>
+                        <div className="text-ink-secondary">{order.customer_email}</div>
+                        <div className="font-mono tabular-nums text-ink mt-0.5">{order.phone}</div>
+                        <div className="text-ink-muted mt-1 max-w-xs">{order.shipping_address}, {order.city}</div>
                       </td>
                       <td className="p-4">
-                        <span className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase mb-1 ${
-                          order.payment_status === 'PAID' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
+                        <span className={`inline-block px-2 py-0.5 rounded-[4px] text-[11px] font-medium border mb-1 ${
+                          order.payment_status === 'PAID'
+                            ? 'bg-positive-tint text-positive border-positive/20'
+                            : 'bg-warning-tint text-warning border-warning/20'
                         }`}>
-                          {order.payment_status} ({order.payment_method.toUpperCase()})
+                          {order.payment_status} · {order.payment_method.toUpperCase()}
                         </span>
                         {order.masked_card && (
-                          <div className="text-[11px] text-slate-600 mt-1">
+                          <div className="text-[11px] text-ink-secondary mt-1">
                             <CreditCard className="w-3 h-3 inline mr-1" />
-                            <strong>{order.masked_card}</strong>
-                            <div className="text-[10px] text-slate-400">Holder: {order.card_holder_name} | Exp: {order.card_expiry}</div>
+                            <span className="font-medium text-ink">{order.masked_card}</span>
+                            <div className="text-ink-muted">{order.card_holder_name} · {order.card_expiry}</div>
                           </div>
                         )}
                         {order.bkash_trx_id && (
-                          <div className="text-[11px] text-slate-600 mt-1">
-                            <strong>TrxID: {order.bkash_trx_id}</strong>
-                            <div className="text-[10px] text-slate-400">Sender: {order.payment_phone}</div>
+                          <div className="text-[11px] text-ink-secondary mt-1">
+                            <span className="font-mono text-ink">TrxID: {order.bkash_trx_id}</span>
+                            <div className="text-ink-muted font-mono">{order.payment_phone}</div>
                           </div>
                         )}
                       </td>
                       <td className="p-4">
-                        <strong className="text-slate-900 text-sm block mb-1">৳{Number(order.total_amount).toLocaleString()}</strong>
-                        <div className="space-y-0.5 text-[11px] text-slate-500">
+                        <div className="font-mono tabular-nums font-semibold text-ink text-sm mb-1">
+                          ৳{Number(order.total_amount).toLocaleString()}
+                        </div>
+                        <div className="space-y-0.5 text-[11px] text-ink-secondary">
                           {order.items.map(it => (
                             <div key={it.id}>{it.quantity}x {it.product_name}</div>
                           ))}
                         </div>
                       </td>
                       <td className="p-4">
-                        <span className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase ${
-                          order.status === 'DELIVERED' || order.status === 'COMPLETED' ? 'bg-emerald-50 text-emerald-600' :
-                          order.status === 'CANCELLED' ? 'bg-rose-50 text-rose-600' : 'bg-indigo-50 text-indigo-600'
+                        <span className={`px-2 py-0.5 rounded-[4px] text-[11px] font-medium border ${
+                          order.status === 'DELIVERED' || order.status === 'COMPLETED'
+                            ? 'bg-positive-tint text-positive border-positive/20'
+                            : order.status === 'CANCELLED'
+                              ? 'bg-negative-tint text-negative border-negative/20'
+                              : 'bg-cobalt-tint text-cobalt border-cobalt/20'
                         }`}>
                           {order.status}
                         </span>
                       </td>
                       <td className="p-4 text-right space-y-2">
                         {order.status === 'PENDING' && (
-                          <button onClick={() => handleUpdateOrderStatus(order.id, 'PROCESSING', 'PAID')} className="bg-slate-900 text-white px-3.5 py-1.5 rounded-full text-[11px] font-bold hover:bg-slate-800 transition">
-                            Verify & Process
+                          <button
+                            onClick={() => handleUpdateOrderStatus(order.id, 'PROCESSING', 'PAID')}
+                            className="bg-primary hover:bg-primary-hover text-primary-foreground px-3 h-8 rounded-[6px] text-xs font-medium transition-colors"
+                          >
+                            Verify & process
                           </button>
                         )}
                         {order.status === 'PROCESSING' && (
                           <div className="flex flex-col gap-1.5 items-end">
-                            <input id={`track-${order.id}`} type="text" placeholder="Tracking #" className="border border-slate-200 rounded-lg px-2.5 py-1 text-xs w-32" />
+                            <input
+                              id={`track-${order.id}`}
+                              type="text"
+                              placeholder="Tracking #"
+                              aria-label={`Tracking number for order ${order.id}`}
+                              className="border border-stone-border bg-stone-ground text-ink rounded-[6px] px-2.5 h-8 text-base sm:text-xs font-mono w-32 focus:bg-surface focus:border-cobalt outline-none"
+                            />
                             <button
                               onClick={() => handleUpdateOrderStatus(order.id, 'SHIPPED', order.payment_status, (document.getElementById(`track-${order.id}`) as HTMLInputElement)?.value, 'Courier')}
-                              className="bg-indigo-600 text-white px-3.5 py-1.5 rounded-full text-[11px] font-bold hover:bg-indigo-700 transition"
+                              className="bg-primary hover:bg-primary-hover text-primary-foreground px-3 h-8 rounded-[6px] text-xs font-medium transition-colors inline-flex items-center gap-1"
                             >
-                              <Truck className="w-3 h-3 inline mr-1" /> Dispatch
+                              <Truck className="w-3.5 h-3.5" /> Dispatch
                             </button>
                           </div>
                         )}
                         {order.status === 'SHIPPED' && (
-                          <button onClick={() => handleUpdateOrderStatus(order.id, 'DELIVERED', 'PAID')} className="bg-emerald-600 text-white px-3.5 py-1.5 rounded-full text-[11px] font-bold hover:bg-emerald-700 transition">
-                            Mark Delivered
+                          <button
+                            onClick={() => handleUpdateOrderStatus(order.id, 'DELIVERED', 'PAID')}
+                            className="bg-[#15803d] hover:bg-[#166534] text-white px-3 h-8 rounded-[6px] text-xs font-medium transition-colors"
+                          >
+                            Mark delivered
                           </button>
                         )}
                         {order.status !== 'CANCELLED' && order.status !== 'DELIVERED' && (
                           <div>
-                            <button onClick={() => handleUpdateOrderStatus(order.id, 'CANCELLED')} className="text-[11px] text-rose-500 font-bold hover:underline">
-                              Cancel & Restore Stock
+                            <button
+                              onClick={() => handleUpdateOrderStatus(order.id, 'CANCELLED')}
+                              className="text-xs text-negative font-medium hover:underline"
+                            >
+                              Cancel & restore stock
                             </button>
                           </div>
                         )}
@@ -704,30 +950,34 @@ export const AdminDashboard: React.FC = () => {
         {/* TAB 3: CATALOG */}
         {activeTab === 'catalog' && (
           <div className="space-y-4">
-            <div className="bg-white p-4 sm:p-5 rounded-3xl border border-slate-100 shadow-sm space-y-4">
+            <div className="bg-surface p-4 rounded-[12px] border border-stone-border space-y-3.5">
               <div className="flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-3">
-                <div className="flex items-center gap-2 text-xs font-bold text-slate-500">
-                  <span>Showing <strong className="text-slate-900">{filteredCatalog.length}</strong> of {products.length} products</span>
-                  <span>•</span>
-                  <span className="text-amber-600 flex items-center gap-1">
-                    <Sparkles className="w-3.5 h-3.5" /> {products.filter(p => p.is_featured).length} Featured on Homepage
+                <div className="flex items-center gap-2 text-xs text-ink-secondary">
+                  <span>
+                    Showing <strong className="font-mono tabular-nums text-ink">{filteredCatalog.length}</strong> of{' '}
+                    <span className="font-mono tabular-nums">{products.length}</span> products
+                  </span>
+                  <span className="text-stone-border-strong">·</span>
+                  <span className="text-ink-secondary font-mono tabular-nums">
+                    {products.filter(p => p.is_featured).length} featured
                   </span>
                 </div>
 
-                <div className="relative w-full sm:w-80 md:w-96 shrink-0">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <div className="relative w-full sm:w-80 shrink-0">
+                  <Search className="w-3.5 h-3.5 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
-                    placeholder="Search by product name, brand, or SKU..."
+                    placeholder="Filter by name, brand, or SKU"
                     value={catalogSearch}
                     onChange={e => setCatalogSearch(e.target.value)}
-                    className="w-full pl-10 pr-9 py-2.5 bg-slate-50 border border-slate-200 rounded-full text-xs font-semibold text-slate-900 focus:bg-white focus:outline-none focus:border-slate-900 transition"
+                    className="w-full h-9 pl-9 pr-8 bg-stone-ground border border-stone-border rounded-[8px] text-base sm:text-xs text-ink placeholder:text-ink-muted focus:bg-surface focus:outline-none focus:border-cobalt transition-colors"
                   />
                   {catalogSearch && (
                     <button
                       type="button"
                       onClick={() => setCatalogSearch('')}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                      aria-label="Clear search"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -735,28 +985,28 @@ export const AdminDashboard: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 pt-3 border-t border-slate-100">
+              <div className="flex flex-wrap items-center gap-1.5 pt-3 border-t border-stone-border">
                 <button
                   type="button"
                   onClick={() => setSelectedCategoryFilter('ALL')}
-                  className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition ${
+                  className={`px-3 h-8 rounded-[6px] text-xs font-medium border transition-colors ${
                     selectedCategoryFilter === 'ALL'
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-slate-50 hover:bg-slate-100 text-slate-600'
+                      ? 'bg-primary border-primary text-primary-foreground'
+                      : 'bg-stone-ground border-stone-border text-ink-secondary hover:text-ink'
                   }`}
                 >
-                  All Categories ({products.length})
+                  All ({products.length})
                 </button>
                 <button
                   type="button"
                   onClick={() => setSelectedCategoryFilter('FEATURED')}
-                  className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition flex items-center gap-1 ${
+                  className={`px-3 h-8 rounded-[6px] text-xs font-medium border transition-colors inline-flex items-center gap-1.5 ${
                     selectedCategoryFilter === 'FEATURED'
-                      ? 'bg-amber-400 text-slate-950 shadow-sm'
-                      : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200/60'
+                      ? 'bg-primary border-primary text-primary-foreground'
+                      : 'bg-stone-ground border-stone-border text-ink-secondary hover:text-ink'
                   }`}
                 >
-                  <Star className="w-3 h-3 fill-current" /> Featured ({products.filter(p => p.is_featured).length})
+                  <Star className="w-3.5 h-3.5" /> Featured ({products.filter(p => p.is_featured).length})
                 </button>
                 {categories.map(c => {
                   const count = c.product_count ?? products.filter(p => p.category === c.id).length;
@@ -766,59 +1016,61 @@ export const AdminDashboard: React.FC = () => {
                       key={c.id}
                       type="button"
                       onClick={() => setSelectedCategoryFilter(active ? 'ALL' : String(c.id))}
-                      className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition ${
+                      className={`px-3 h-8 rounded-[6px] text-xs font-medium border transition-colors ${
                         active
-                          ? 'bg-slate-900 text-white'
-                          : 'bg-slate-50 hover:bg-slate-100 text-slate-600'
+                          ? 'bg-primary border-primary text-primary-foreground'
+                          : 'bg-stone-ground border-stone-border text-ink-secondary hover:text-ink'
                       }`}
                     >
-                      {c.name} <span className="opacity-60">({count})</span>
+                      {c.name} <span className="font-mono tabular-nums opacity-70">({count})</span>
                     </button>
                   );
                 })}
               </div>
             </div>
 
-            <div className="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden overflow-x-auto">
+            <div className="bg-surface rounded-[12px] border border-stone-border overflow-hidden overflow-x-auto">
               <table className="w-full text-left text-xs min-w-[820px]">
-                <thead className="bg-slate-50/80 text-slate-400 border-b border-slate-100 uppercase tracking-wider text-[10px]">
+                <thead className="bg-stone-ground text-ink-secondary border-b border-stone-border">
                   <tr>
                     <th className="p-4 w-10">
                       <input
                         type="checkbox"
+                        aria-label="Select all products"
                         onChange={e => setSelectedProductIds(e.target.checked ? filteredCatalog.map(p => p.id) : [])}
                         checked={filteredCatalog.length > 0 && selectedProductIds.length === filteredCatalog.length}
-                        className="accent-slate-900 w-4 h-4 rounded cursor-pointer"
+                        className="accent-cobalt w-4 h-4 rounded cursor-pointer"
                       />
                     </th>
-                    <th className="p-4 font-bold">Product</th>
-                    <th className="p-4 font-bold">Homepage Spotlight</th>
-                    <th className="p-4 font-bold">Category & Brand</th>
-                    <th className="p-4 font-bold">Quick Stock</th>
-                    <th className="p-4 font-bold">Selling Price</th>
-                    <th className="p-4 font-bold text-right">Manage</th>
+                    <th className="p-4 font-medium">Product</th>
+                    <th className="p-4 font-medium">Homepage</th>
+                    <th className="p-4 font-medium">Category & brand</th>
+                    <th className="p-4 font-medium">Stock</th>
+                    <th className="p-4 font-medium text-right">Price</th>
+                    <th className="p-4 font-medium text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-stone-border">
                   {filteredCatalog.map(p => (
-                    <tr key={p.id} className="hover:bg-slate-50/50 transition">
+                    <tr key={p.id} className="hover:bg-stone-ground/50 transition-colors">
                       <td className="p-4">
                         <input
                           type="checkbox"
+                          aria-label={`Select ${p.name}`}
                           checked={selectedProductIds.includes(p.id)}
                           onChange={() =>
                             setSelectedProductIds(prev =>
                               prev.includes(p.id) ? prev.filter(id => id !== p.id) : [...prev, p.id]
                             )
                           }
-                          className="accent-slate-900 w-4 h-4 rounded cursor-pointer"
+                          className="accent-cobalt w-4 h-4 rounded cursor-pointer"
                         />
                       </td>
-                      <td className="p-4 flex items-center gap-3.5 max-w-md">
-                        <img src={p.image_display_url || p.image_url} alt={p.name} className="w-11 h-11 object-contain border border-slate-100 rounded-xl p-1 bg-white shrink-0" />
+                      <td className="p-4 flex items-center gap-3 max-w-md">
+                        <img src={resolveMediaUrl(p.image_display_url || p.image_url) || '/assets/auratech-logo-mark.png'} alt={p.name} className="w-10 h-10 object-contain border border-stone-border rounded-[6px] p-1 bg-white shrink-0" />
                         <div className="min-w-0">
-                          <span className="font-bold text-slate-900 line-clamp-1 block">{p.name}</span>
-                          {p.product_code && <span className="text-[10px] text-slate-400 font-mono">SKU: {p.product_code}</span>}
+                          <span className="font-medium text-ink line-clamp-1 block">{p.name}</span>
+                          {p.product_code && <span className="text-[11px] text-ink-muted font-mono">{p.product_code}</span>}
                         </div>
                       </td>
 
@@ -826,35 +1078,60 @@ export const AdminDashboard: React.FC = () => {
                         <button
                           type="button"
                           onClick={(e) => handleToggleFeatured(p, e)}
-                          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[11px] font-black tracking-wide transition-all ${
+                          className={`inline-flex items-center gap-1.5 px-2.5 h-7 rounded-[6px] text-xs font-medium border transition-colors ${
                             p.is_featured
-                              ? 'bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 shadow-sm hover:from-amber-500 hover:to-amber-600'
-                              : 'bg-transparent border border-dashed border-slate-300 text-slate-400 hover:border-amber-400 hover:text-amber-600 hover:bg-amber-50/40'
+                              ? 'bg-cobalt-tint border-cobalt/30 text-cobalt'
+                              : 'bg-surface border-dashed border-stone-border-strong text-ink-muted hover:border-cobalt hover:text-ink'
                           }`}
                         >
-                          <Star className={`w-3.5 h-3.5 ${p.is_featured ? 'fill-slate-950 text-slate-950' : ''}`} />
-                          {p.is_featured ? 'Featured' : '+ Feature'}
+                          <Star className={`w-3.5 h-3.5 ${p.is_featured ? 'fill-current' : ''}`} />
+                          {p.is_featured ? 'Featured' : 'Feature'}
                         </button>
                       </td>
 
-                      <td className="p-4 font-medium text-slate-700">
-                        {p.category_name}
-                        <br />
-                        <span className="text-[11px] text-slate-400">{p.brand}</span>
+                      <td className="p-4 text-ink">
+                        <div>{p.category_name}</div>
+                        <div className="text-[11px] text-ink-muted">{p.brand}</div>
                       </td>
                       <td className="p-4">
-                        <div className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200/80 rounded-full px-1.5 py-0.5">
-                          <button onClick={() => handleQuickStockUpdate(p.id, p.stock - 1)} className="w-6 h-6 rounded-full font-bold text-slate-600 hover:bg-white transition">-</button>
-                          <span className={`font-black px-2 min-w-[2rem] text-center ${p.stock <= 5 ? 'text-rose-600' : 'text-emerald-600'}`}>{p.stock}</span>
-                          <button onClick={() => handleQuickStockUpdate(p.id, p.stock + 1)} className="w-6 h-6 rounded-full font-bold text-slate-600 hover:bg-white transition">+</button>
+                        <div className="inline-flex items-center border border-stone-border rounded-[6px] bg-stone-ground">
+                          <button
+                            onClick={() => handleQuickStockUpdate(p.id, p.stock - 1)}
+                            aria-label="Decrease stock"
+                            className="w-6 h-7 text-ink-secondary hover:text-ink hover:bg-surface rounded-l-[5px] transition-colors"
+                          >
+                            -
+                          </button>
+                          <span className={`font-mono tabular-nums font-medium px-2 min-w-[2.2rem] text-center ${p.stock <= 5 ? 'text-negative' : 'text-ink'}`}>
+                            {p.stock}
+                          </span>
+                          <button
+                            onClick={() => handleQuickStockUpdate(p.id, p.stock + 1)}
+                            aria-label="Increase stock"
+                            className="w-6 h-7 text-ink-secondary hover:text-ink hover:bg-surface rounded-r-[5px] transition-colors"
+                          >
+                            +
+                          </button>
                         </div>
                       </td>
-                      <td className="p-4 font-black text-slate-900">৳{Number(p.cash_discount_price).toLocaleString()}</td>
+                      <td className="p-4 text-right font-mono tabular-nums font-medium text-ink">
+                        ৳{Number(p.cash_discount_price).toLocaleString()}
+                      </td>
                       <td className="p-4 text-right space-x-1.5 whitespace-nowrap">
-                        <button onClick={() => handleOpenEditModal(p)} title="Edit Product" className="text-slate-500 hover:text-indigo-600 bg-white border border-slate-200 p-2 rounded-xl transition">
+                        <button
+                          onClick={() => handleOpenEditModal(p)}
+                          title="Edit product"
+                          aria-label={`Edit ${p.name}`}
+                          className="text-ink-secondary hover:text-cobalt bg-surface border border-stone-border hover:border-cobalt/40 p-2 rounded-[6px] transition-colors"
+                        >
                           <Edit2 className="w-3.5 h-3.5 inline" />
                         </button>
-                        <button onClick={() => handleDeleteProduct(p.id)} title="Delete Product" className="text-slate-500 hover:text-rose-600 bg-white border border-slate-200 p-2 rounded-xl transition">
+                        <button
+                          onClick={() => handleDeleteProduct(p.id)}
+                          title="Delete product"
+                          aria-label={`Delete ${p.name}`}
+                          className="text-ink-secondary hover:text-negative bg-surface border border-stone-border hover:border-negative/40 p-2 rounded-[6px] transition-colors"
+                        >
                           <Trash2 className="w-3.5 h-3.5 inline" />
                         </button>
                       </td>
@@ -868,37 +1145,48 @@ export const AdminDashboard: React.FC = () => {
 
         {/* TAB 4: CRM */}
         {activeTab === 'crm' && (
-          <div className="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden overflow-x-auto">
+          <div className="bg-surface rounded-[12px] border border-stone-border overflow-hidden overflow-x-auto">
             <table className="w-full text-left text-xs min-w-[600px]">
-              <thead className="bg-slate-50 text-slate-500 border-b border-slate-100 uppercase tracking-wider text-[10px]">
+              <thead className="bg-stone-ground text-ink-secondary border-b border-stone-border">
                 <tr>
-                  <th className="p-4 font-bold">Name & Username</th>
-                  <th className="p-4 font-bold">Contact & Address</th>
-                  <th className="p-4 font-bold">Role</th>
-                  <th className="p-4 font-bold text-right">Action</th>
+                  <th className="p-4 font-medium">Account</th>
+                  <th className="p-4 font-medium">Contact</th>
+                  <th className="p-4 font-medium">Role</th>
+                  <th className="p-4 font-medium text-right">Action</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-stone-border">
                 {users.map(u => (
-                  <tr key={u.id} className="hover:bg-slate-50/50 transition">
+                  <tr key={u.id} className="hover:bg-stone-ground/50 transition-colors">
                     <td className="p-4">
-                      <strong className="text-slate-900 block">{u.name}</strong>
-                      <span className="text-slate-400">@{u.username}</span>
+                      <div className="font-medium text-ink">{u.name}</div>
+                      <div className="font-mono text-[11px] text-ink-muted">@{u.username}</div>
                     </td>
-                    <td className="p-4 font-medium text-slate-700">
-                      {u.email}
-                      <br />
-                      <span className="text-slate-500">{u.phone || 'No phone'}</span>
+                    <td className="p-4 text-ink">
+                      <div>{u.email}</div>
+                      <div className="font-mono text-ink-muted">{u.phone || 'No phone'}</div>
                     </td>
                     <td className="p-4">
-                      <span className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase ${u.is_staff ? 'bg-indigo-50 text-indigo-600' : 'bg-slate-100 text-slate-600'}`}>
-                        {u.is_staff ? 'Admin' : 'Customer'}
+                      <span className={`px-2 py-0.5 rounded-[4px] text-[11px] font-medium border ${
+                        u.is_staff
+                          ? 'bg-cobalt-tint text-cobalt border-cobalt/20'
+                          : 'bg-stone-ground text-ink-secondary border-stone-border'
+                      }`}>
+                        {u.is_staff ? 'Staff' : 'Customer'}
                       </span>
                     </td>
                     <td className="p-4 text-right">
                       {!u.is_superuser && (
-                        <button onClick={() => deleteUserAccount(u.id).then(loadAdminData)} className="text-rose-600 font-bold hover:underline">
-                          Remove Account
+                        <button
+                          onClick={() => {
+                            if (!confirm(`Remove account "${u.username}"?`)) return;
+                            deleteUserAccount(u.id)
+                              .then(loadAdminData)
+                              .catch((err: unknown) => alert(getApiErrorMessage(err, 'Could not remove user account.')));
+                          }}
+                          className="text-negative font-medium hover:underline"
+                        >
+                          Remove
                         </button>
                       )}
                     </td>
@@ -912,27 +1200,42 @@ export const AdminDashboard: React.FC = () => {
         {/* TAB 5: MARKETING */}
         {activeTab === 'marketing' && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-100">
-              <h3 className="text-lg font-black text-slate-900 mb-4 flex items-center gap-2">
-                <Tag className="w-4 h-4 text-indigo-600" /> Promo & Discount Codes
-              </h3>
-              <form onSubmit={handleCreateDiscount} className="flex flex-col sm:flex-row gap-2.5 mb-6">
-                <input name="code" type="text" placeholder="CODE (e.g. AURA10)" required className="border border-slate-200 bg-slate-50 p-2.5 rounded-xl text-xs w-full sm:w-1/3 uppercase font-bold" />
-                <input name="percent" type="number" placeholder="% Off" required className="border border-slate-200 bg-slate-50 p-2.5 rounded-xl text-xs w-full sm:w-1/4" />
-                <input name="limit" type="number" placeholder="Max Uses" defaultValue={100} className="border border-slate-200 bg-slate-50 p-2.5 rounded-xl text-xs w-full sm:w-1/4" />
-                <button type="submit" className="bg-slate-900 text-white font-bold rounded-xl px-4 py-2.5 text-xs">Add</button>
+            <div className="bg-surface p-6 rounded-[12px] border border-stone-border">
+              <h2 className="text-base font-medium text-ink mb-4 flex items-center gap-2">
+                <Tag className="w-4 h-4 text-ink-muted" /> Promo codes
+              </h2>
+              <form onSubmit={handleCreateDiscount} className="flex flex-col sm:flex-row gap-2 mb-5">
+                <input name="code" type="text" placeholder="Code (AURA10)" required className={`${inputClass} sm:w-1/3 font-mono`} />
+                <input name="percent" type="number" placeholder="% off" required className={`${inputClass} sm:w-1/4 font-mono tabular-nums`} />
+                <input name="limit" type="number" placeholder="Limit" defaultValue={100} className={`${inputClass} sm:w-1/4 font-mono tabular-nums`} />
+                <button type="submit" className="bg-primary hover:bg-primary-hover text-primary-foreground font-medium rounded-[8px] px-4 h-9 text-xs transition-colors shrink-0">
+                  Add
+                </button>
               </form>
-              <ul className="space-y-2.5">
+              <ul className="divide-y divide-stone-border border-t border-stone-border">
                 {discounts.map(d => (
-                  <li key={d.id} className="flex justify-between items-center p-3.5 border border-slate-100 rounded-2xl">
-                    <div>
-                      <strong className="text-slate-900 text-sm font-mono">{d.code}</strong>
-                      <span className="text-[11px] font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-md ml-2">{d.discount_percent}% OFF</span>
+                  <li key={d.id} className="flex justify-between items-center py-3">
+                    <div className="flex items-center gap-2.5">
+                      <span className="text-ink text-sm font-mono font-medium">{d.code}</span>
+                      <span className="text-xs font-mono tabular-nums font-medium text-positive bg-positive-tint border border-positive/20 px-2 py-0.5 rounded-[4px]">
+                        {d.discount_percent}% off
+                      </span>
                     </div>
                     <div className="flex items-center gap-3">
-                      <span className="text-xs font-bold text-slate-400">Used: {d.times_used}/{d.usage_limit}</span>
-                      <button onClick={() => api.delete(`/discounts/${d.id}/`).then(loadAdminData)} className="text-rose-500 hover:text-rose-700">
-                        <Trash2 className="w-3.5 h-3.5" />
+                      <span className="text-xs font-mono tabular-nums text-ink-muted">
+                        {d.times_used}/{d.usage_limit}
+                      </span>
+                      <button
+                        onClick={() =>
+                          api
+                            .delete(`/discounts/${d.id}/`)
+                            .then(loadAdminData)
+                            .catch((err: unknown) => alert(getApiErrorMessage(err, 'Could not delete discount code.')))
+                        }
+                        aria-label={`Delete ${d.code}`}
+                        className="text-ink-muted hover:text-negative transition-colors"
+                      >
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
                   </li>
@@ -940,23 +1243,42 @@ export const AdminDashboard: React.FC = () => {
               </ul>
             </div>
 
-            <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-100">
-              <h3 className="text-lg font-black text-slate-900 mb-4 flex items-center gap-2">
-                <CheckCircle className="w-4 h-4 text-emerald-600" /> Customer Review Moderation
-              </h3>
-              <div className="space-y-3 max-h-[460px] overflow-y-auto pr-1">
+            <div className="bg-surface p-6 rounded-[12px] border border-stone-border">
+              <h2 className="text-base font-medium text-ink mb-4 flex items-center gap-2">
+                <CheckCircle className="w-4 h-4 text-ink-muted" /> Review moderation
+              </h2>
+              <div className="space-y-3 max-h-[460px] overflow-y-auto pr-1 custom-scrollbar">
                 {reviews.map(r => (
-                  <div key={r.id} className={`p-4 border rounded-2xl ${r.is_approved ? 'border-slate-100 bg-white' : 'bg-amber-50/50 border-amber-200'}`}>
-                    <div className="flex justify-between items-center mb-1.5">
-                      <strong className="text-slate-900 text-xs">{r.user_name} <span className="text-slate-400 font-normal">on {r.product_name}</span></strong>
-                      <span className="text-indigo-600 font-bold text-xs">{r.rating}/5 ★</span>
+                  <div key={r.id} className={`p-4 border rounded-[10px] ${r.is_approved ? 'border-stone-border bg-surface' : 'bg-warning-tint border-warning/25'}`}>
+                    <div className="flex justify-between items-center mb-1.5 gap-2">
+                      <span className="font-medium text-ink text-xs">
+                        {r.user_name} <span className="text-ink-muted font-normal">on {r.product_name}</span>
+                      </span>
+                      <span className="font-mono tabular-nums font-medium text-ink text-xs shrink-0">{r.rating}/5</span>
                     </div>
-                    <p className="text-xs text-slate-600 mb-3">"{r.comment}"</p>
+                    <p className="text-xs text-ink-secondary mb-3 leading-relaxed">{r.comment}</p>
                     <div className="flex gap-2">
-                      {!r.is_approved && (
-                        <button onClick={() => handleModerateReview(r.id, true)} className="text-[11px] bg-emerald-600 text-white px-3 py-1 rounded-full font-bold">Approve</button>
+                      {!r.is_approved && r.id !== undefined && (
+                        <button
+                          onClick={() => handleModerateReview(r.id as number, true)}
+                          className="text-xs bg-[#15803d] hover:bg-[#166534] text-white px-3 h-7 rounded-[6px] font-medium transition-colors"
+                        >
+                          Approve
+                        </button>
                       )}
-                      <button onClick={() => api.delete(`/reviews/${r.id}/`).then(loadAdminData)} className="text-[11px] border border-slate-200 text-rose-600 px-3 py-1 rounded-full font-bold">Delete</button>
+                      {r.id !== undefined && (
+                        <button
+                          onClick={() =>
+                            api
+                              .delete(`/reviews/${r.id}/`)
+                              .then(loadAdminData)
+                              .catch((err: unknown) => alert(getApiErrorMessage(err, 'Could not delete review.')))
+                          }
+                          className="text-xs border border-stone-border text-negative hover:bg-negative-tint px-3 h-7 rounded-[6px] font-medium transition-colors"
+                        >
+                          Delete
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -965,24 +1287,24 @@ export const AdminDashboard: React.FC = () => {
           </div>
         )}
 
-        {/* TAB 6: AI CUSTOMER SERVICE FAQ KNOWLEDGE BASE (0-Token PostgreSQL Guides) */}
+        {/* TAB 6: SUPPORT KB */}
         {activeTab === 'support-kb' && (
           <div className="space-y-5">
-            <div className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-              <div className="flex items-center gap-3.5">
-                <div className="w-11 h-11 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 shrink-0">
-                  <BookOpen className="w-5 h-5" />
+            <div className="bg-surface p-5 rounded-[12px] border border-stone-border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-[8px] bg-stone-ground border border-stone-border flex items-center justify-center text-ink-secondary shrink-0">
+                  <BookOpen className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-black text-slate-900">Zero-Token Customer Service Engine</h3>
-                  <p className="text-xs text-slate-500">
-                    When a customer asks a question matching any trigger keyword below, Aura AI replies directly from PostgreSQL in &lt;5ms using <strong>0 API tokens</strong>.
+                  <h2 className="text-sm font-medium text-ink">Zero-token customer support engine</h2>
+                  <p className="text-xs text-ink-secondary mt-0.5 max-w-xl">
+                    Queries matching trigger phrases below are answered directly from PostgreSQL without calling an external AI provider.
                   </p>
                 </div>
               </div>
-              <div className="bg-emerald-50 border border-emerald-100 px-4 py-2.5 rounded-2xl text-center shrink-0">
-                <span className="block text-lg font-black text-emerald-700">{totalZeroTokenHits}</span>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600">0-Token Replies Served</span>
+              <div className="bg-stone-ground border border-stone-border px-4 py-2.5 rounded-[8px] text-right shrink-0">
+                <div className="text-xl font-mono tabular-nums font-medium text-ink leading-none">{totalZeroTokenHits}</div>
+                <div className="text-xs text-ink-muted mt-1">Direct replies served</div>
               </div>
             </div>
 
@@ -990,27 +1312,27 @@ export const AdminDashboard: React.FC = () => {
               {supportGuides.map(guide => (
                 <div
                   key={guide.id}
-                  className={`bg-white rounded-3xl border p-6 shadow-sm flex flex-col justify-between transition ${
-                    guide.is_active ? 'border-slate-100' : 'border-slate-200 opacity-60'
+                  className={`bg-surface rounded-[12px] border border-stone-border p-5 flex flex-col justify-between transition-opacity ${
+                    guide.is_active ? 'opacity-100' : 'opacity-60'
                   }`}
                 >
                   <div className="space-y-3">
                     <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <span className="text-[10px] font-mono text-slate-400 uppercase">#{guide.topic_slug}</span>
-                        <h4 className="font-black text-base text-slate-900 tracking-tight">{guide.title}</h4>
+                      <div className="min-w-0">
+                        <span className="text-[11px] font-mono text-ink-muted">#{guide.topic_slug}</span>
+                        <h3 className="font-medium text-base text-ink mt-0.5">{guide.title}</h3>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-black">
-                          {guide.hit_count} Hits
+                        <span className="px-2 py-0.5 rounded-[4px] bg-stone-ground border border-stone-border text-ink-secondary font-mono tabular-nums text-[11px]">
+                          {guide.hit_count} hits
                         </span>
                         <button
                           type="button"
                           onClick={() => handleToggleGuideActive(guide)}
-                          className={`px-2.5 py-1 rounded-full text-[10px] font-bold transition ${
+                          className={`px-2 py-0.5 rounded-[4px] text-[11px] font-medium border transition-colors ${
                             guide.is_active
-                              ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                              : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+                              ? 'bg-positive-tint text-positive border-positive/20'
+                              : 'bg-stone-ground text-ink-muted border-stone-border'
                           }`}
                         >
                           {guide.is_active ? 'Active' : 'Paused'}
@@ -1019,33 +1341,33 @@ export const AdminDashboard: React.FC = () => {
                     </div>
 
                     <div>
-                      <span className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1.5">Trigger Keywords</span>
+                      <span className="block text-xs text-ink-muted mb-1.5">Trigger phrases</span>
                       <div className="flex flex-wrap gap-1.5">
                         {guide.keywords.split(',').slice(0, 8).map((kw, i) => (
-                          <span key={i} className="px-2.5 py-0.5 bg-slate-100 text-slate-700 rounded-full text-[11px] font-semibold">
+                          <span key={i} className="px-2 py-0.5 bg-stone-ground border border-stone-border text-ink-secondary rounded-[4px] text-[11px]">
                             {kw.trim()}
                           </span>
                         ))}
                       </div>
                     </div>
 
-                    <div className="bg-slate-50 border border-slate-100 rounded-2xl p-3.5 text-xs text-slate-600 whitespace-pre-wrap max-h-44 overflow-y-auto leading-relaxed">
+                    <div className="bg-stone-ground border border-stone-border rounded-[8px] p-3 text-xs text-ink-secondary whitespace-pre-wrap max-h-40 overflow-y-auto leading-relaxed custom-scrollbar">
                       {guide.response_markdown}
                     </div>
                   </div>
 
-                  <div className="flex justify-end gap-2 pt-4 mt-4 border-t border-slate-100">
+                  <div className="flex justify-end gap-2 pt-4 mt-4 border-t border-stone-border">
                     <button
                       type="button"
                       onClick={() => handleOpenEditGuideModal(guide)}
-                      className="px-3.5 py-1.5 rounded-xl border border-slate-200 hover:border-indigo-200 text-slate-700 hover:text-indigo-600 text-xs font-bold flex items-center gap-1.5 transition"
+                      className="px-3 h-8 rounded-[6px] border border-stone-border hover:border-cobalt text-ink hover:text-cobalt text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
                     >
-                      <Edit2 className="w-3.5 h-3.5" /> Edit Guide
+                      <Edit2 className="w-3.5 h-3.5" /> Edit
                     </button>
                     <button
                       type="button"
                       onClick={() => handleDeleteSupportGuide(guide.id)}
-                      className="px-3.5 py-1.5 rounded-xl border border-slate-200 hover:border-rose-200 text-slate-500 hover:text-rose-600 text-xs font-bold flex items-center gap-1.5 transition"
+                      className="px-3 h-8 rounded-[6px] border border-stone-border hover:border-negative text-ink-secondary hover:text-negative text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
                     >
                       <Trash2 className="w-3.5 h-3.5" /> Delete
                     </button>
@@ -1055,81 +1377,77 @@ export const AdminDashboard: React.FC = () => {
             </div>
           </div>
         )}
-      </main>
+      </div>
 
-      {/* Add / Edit Customer Service FAQ Guide Modal */}
+      {/* Add / Edit Support FAQ Guide Modal */}
       {showGuideModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <form onSubmit={handleSaveSupportGuide} className="bg-white rounded-3xl p-6 sm:p-8 w-full max-w-2xl shadow-2xl border border-slate-100 space-y-5">
-            <div className="flex justify-between items-center border-b border-slate-100 pb-4">
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 overflow-y-auto">
+          <form onSubmit={handleSaveSupportGuide} className="bg-surface rounded-[16px] p-6 w-full max-w-2xl border border-stone-border shadow-[0_16px_48px_rgba(0,0,0,0.28)] space-y-5">
+            <div className="flex justify-between items-start border-b border-stone-border pb-4">
               <div>
-                <h3 className="text-xl font-black text-slate-900">
-                  {editingGuideId !== null ? 'Edit Customer Service Guide' : 'New Customer Service FAQ Guide'}
+                <h3 className="text-lg font-medium text-ink">
+                  {editingGuideId !== null ? 'Edit support guide' : 'New support guide'}
                 </h3>
-                <p className="text-xs text-slate-500">Stored in PostgreSQL and served at 0 AI tokens when matched</p>
+                <p className="text-xs text-ink-secondary mt-0.5">Stored in PostgreSQL and matched at 0 AI tokens</p>
               </div>
-              <button type="button" onClick={() => setShowGuideModal(false)} className="text-slate-400 hover:text-slate-900 p-1.5 rounded-full">
-                <X className="w-5 h-5" />
+              <button type="button" onClick={() => setShowGuideModal(false)} className="text-ink-muted hover:text-ink p-1.5 rounded-[6px]">
+                <X className="w-4 h-4" />
               </button>
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-widest mb-1.5">Guide Title *</label>
+              <label className={labelClass}>Guide title</label>
               <input
                 type="text"
                 required
-                placeholder="e.g. How to Create an Account & Sign In"
+                placeholder="How to create an account & sign in"
                 value={guideForm.title}
                 onChange={e => setGuideForm({ ...guideForm, title: e.target.value })}
-                className="w-full border border-slate-200 bg-slate-50 p-3 rounded-2xl text-xs font-semibold focus:bg-white focus:outline-none focus:border-slate-900"
+                className={inputClass}
               />
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-widest mb-1.5">
-                Trigger Keywords (Comma-Separated Phrases) *
-              </label>
+              <label className={labelClass}>Trigger keywords (comma-separated)</label>
               <input
                 type="text"
                 required
-                placeholder="create account, sign up, register, how to login, forgot password"
+                placeholder="create account, sign up, register, login"
                 value={guideForm.keywords}
                 onChange={e => setGuideForm({ ...guideForm, keywords: e.target.value })}
-                className="w-full border border-slate-200 bg-slate-50 p-3 rounded-2xl text-xs font-semibold focus:bg-white focus:outline-none focus:border-slate-900"
+                className={inputClass}
               />
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-widest mb-1.5">
-                Step-by-Step Response (Supports **Bold**, 1. Numbered Lists, * Bullets & [Links](/url)) *
-              </label>
+              <label className={labelClass}>Markdown response</label>
               <textarea
                 rows={8}
                 required
-                placeholder="**Step-by-Step Guide:**&#10;1. Click **Sign In** at the top-right...&#10;2. Enter your details..."
+                placeholder="1. Click Sign in at the top right..."
                 value={guideForm.response_markdown}
                 onChange={e => setGuideForm({ ...guideForm, response_markdown: e.target.value })}
-                className="w-full border border-slate-200 bg-slate-50 p-3.5 rounded-2xl text-xs font-mono leading-relaxed focus:bg-white focus:outline-none focus:border-slate-900"
+                className={`${inputClass} font-mono leading-relaxed`}
               />
             </div>
 
             <div className="flex items-center justify-between pt-2">
-              <label className="flex items-center gap-2.5 cursor-pointer">
+              <label className="flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={guideForm.is_active}
                   onChange={e => setGuideForm({ ...guideForm, is_active: e.target.checked })}
-                  className="w-4 h-4 accent-slate-900 rounded cursor-pointer"
+                  className="w-4 h-4 accent-cobalt rounded cursor-pointer"
                 />
-                <span className="text-xs font-bold text-slate-700">Active in AI Assistant</span>
+                <span className="text-xs font-medium text-ink">Active in Aura AI</span>
               </label>
 
-              <div className="flex gap-2.5">
-                <button type="button" onClick={() => setShowGuideModal(false)} className="px-5 py-2.5 border border-slate-200 rounded-full text-xs font-bold text-slate-600">
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setShowGuideModal(false)} className="px-4 h-9 border border-stone-border rounded-[8px] text-xs font-medium text-ink-secondary hover:text-ink">
                   Cancel
                 </button>
-                <button type="submit" className="px-6 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-full text-xs font-bold shadow-sm transition">
-                  {editingGuideId !== null ? 'Save Guide Changes' : 'Publish FAQ Guide'}
+                <button type="submit" className="px-5 h-9 bg-primary hover:bg-primary-hover text-primary-foreground rounded-[8px] text-xs font-medium transition-colors">
+                  {editingGuideId !== null ? 'Save changes' : 'Publish guide'}
                 </button>
               </div>
             </div>
@@ -1139,16 +1457,28 @@ export const AdminDashboard: React.FC = () => {
 
       {/* CSV Upload Modal */}
       {showCsvModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <form onSubmit={handleCsvUploadSubmit} className="bg-white rounded-3xl p-8 w-full max-w-md shadow-2xl space-y-5">
-            <div className="flex justify-between items-center border-b border-slate-100 pb-3">
-              <h3 className="text-xl font-black text-slate-900">Bulk CSV Import</h3>
-              <button type="button" onClick={() => setShowCsvModal(false)} className="text-slate-400 hover:text-slate-900 p-1"><X className="w-5 h-5" /></button>
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <form onSubmit={handleCsvUploadSubmit} className="bg-surface rounded-[16px] p-6 w-full max-w-md border border-stone-border shadow-[0_16px_48px_rgba(0,0,0,0.28)] space-y-5">
+            <div className="flex justify-between items-center border-b border-stone-border pb-3">
+              <h3 className="text-lg font-medium text-ink">Bulk CSV import</h3>
+              <button type="button" onClick={() => setShowCsvModal(false)} className="text-ink-muted hover:text-ink p-1">
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            <input type="file" accept=".csv" required onChange={e => setCsvFile(e.target.files?.[0] || null)} className="w-full text-xs text-slate-500 file:mr-3 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-xs file:font-bold file:bg-slate-900 file:text-white" />
+            <input
+              type="file"
+              accept=".csv"
+              required
+              onChange={e => setCsvFile(e.target.files?.[0] || null)}
+              className="w-full text-xs text-ink-secondary file:mr-3 file:py-2 file:px-3.5 file:rounded-[6px] file:border file:border-stone-border file:text-xs file:font-medium file:bg-stone-ground file:text-ink cursor-pointer"
+            />
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setShowCsvModal(false)} className="px-4 py-2 border border-slate-200 rounded-full text-xs font-bold">Cancel</button>
-              <button type="submit" className="px-5 py-2 bg-indigo-600 text-white rounded-full text-xs font-bold">Import CSV</button>
+              <button type="button" onClick={() => setShowCsvModal(false)} className="px-4 h-9 border border-stone-border rounded-[8px] text-xs font-medium text-ink-secondary">
+                Cancel
+              </button>
+              <button type="submit" className="px-5 h-9 bg-primary hover:bg-primary-hover text-primary-foreground rounded-[8px] text-xs font-medium transition-colors">
+                Import CSV
+              </button>
             </div>
           </form>
         </div>
@@ -1156,31 +1486,38 @@ export const AdminDashboard: React.FC = () => {
 
       {/* Create Staff Admin Modal */}
       {showAddAdminModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
           <form
             onSubmit={async (e) => {
               e.preventDefault();
               try {
                 await createAdminUser(newAdmin);
+                setNewAdmin({ name: '', phone: '', email: '', password: '' });
                 setShowAddAdminModal(false);
                 loadAdminData();
-              } catch (err: any) {
-                alert(err.response?.data?.error || 'Error creating admin');
+              } catch (err: unknown) {
+                alert(getApiErrorMessage(err, 'Error creating staff admin.'));
               }
             }}
-            className="bg-white rounded-3xl p-8 w-full max-w-md shadow-2xl space-y-4"
+            className="bg-surface rounded-[16px] p-6 w-full max-w-md border border-stone-border shadow-[0_16px_48px_rgba(0,0,0,0.28)] space-y-4"
           >
-            <div className="flex justify-between items-center border-b border-slate-100 pb-3">
-              <h3 className="text-xl font-black text-slate-900">Add Staff Admin</h3>
-              <button type="button" onClick={() => setShowAddAdminModal(false)} className="text-slate-400 hover:text-slate-900"><X className="w-5 h-5" /></button>
+            <div className="flex justify-between items-center border-b border-stone-border pb-3">
+              <h3 className="text-lg font-medium text-ink">Add staff admin</h3>
+              <button type="button" aria-label="Close modal" onClick={() => { setShowAddAdminModal(false); setNewAdmin({ name: '', phone: '', email: '', password: '' }); }} className="text-ink-muted hover:text-ink p-1">
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            <input type="text" required placeholder="Full Name" className="w-full border border-slate-200 bg-slate-50 p-3 rounded-2xl text-xs font-semibold" onChange={e => setNewAdmin({ ...newAdmin, name: e.target.value })} />
-            <input type="tel" required placeholder="Phone Number" className="w-full border border-slate-200 bg-slate-50 p-3 rounded-2xl text-xs font-semibold" onChange={e => setNewAdmin({ ...newAdmin, phone: e.target.value })} />
-            <input type="email" required placeholder="Email Address" className="w-full border border-slate-200 bg-slate-50 p-3 rounded-2xl text-xs font-semibold" onChange={e => setNewAdmin({ ...newAdmin, email: e.target.value })} />
-            <input type="password" required placeholder="Password" className="w-full border border-slate-200 bg-slate-50 p-3 rounded-2xl text-xs font-semibold" onChange={e => setNewAdmin({ ...newAdmin, password: e.target.value })} />
+            <input type="text" required placeholder="Full name" value={newAdmin.name} className={inputClass} onChange={e => setNewAdmin({ ...newAdmin, name: e.target.value })} />
+            <input type="tel" required placeholder="Phone number" value={newAdmin.phone} className={inputClass} onChange={e => setNewAdmin({ ...newAdmin, phone: e.target.value })} />
+            <input type="email" required placeholder="Email address" value={newAdmin.email} className={inputClass} onChange={e => setNewAdmin({ ...newAdmin, email: e.target.value })} />
+            <input type="password" required placeholder="Password" value={newAdmin.password} className={inputClass} onChange={e => setNewAdmin({ ...newAdmin, password: e.target.value })} />
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setShowAddAdminModal(false)} className="px-4 py-2 border border-slate-200 rounded-full text-xs font-bold">Cancel</button>
-              <button type="submit" className="px-5 py-2 bg-slate-900 text-white rounded-full text-xs font-bold">Create Admin</button>
+              <button type="button" onClick={() => { setShowAddAdminModal(false); setNewAdmin({ name: '', phone: '', email: '', password: '' }); }} className="px-4 h-9 border border-stone-border rounded-[8px] text-xs font-medium text-ink-secondary">
+                Cancel
+              </button>
+              <button type="submit" className="px-5 h-9 bg-primary hover:bg-primary-hover text-primary-foreground rounded-[8px] text-xs font-medium transition-colors">
+                Create admin
+              </button>
             </div>
           </form>
         </div>
@@ -1188,27 +1525,29 @@ export const AdminDashboard: React.FC = () => {
 
       {/* Add / Edit Product Modal */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <form onSubmit={handleProductSubmit} className="bg-white rounded-3xl w-full max-w-4xl my-8 shadow-2xl border border-slate-100 flex flex-col max-h-[90vh] overflow-hidden">
-            <div className="bg-white border-b border-slate-100 px-6 py-5 flex justify-between items-center shrink-0">
-              <h3 className="text-xl font-black text-slate-900">{editingProductId !== null ? 'Edit Product' : 'Add New Product'}</h3>
-              <button type="button" onClick={() => setShowAddModal(false)} className="text-slate-400 hover:text-slate-900 p-2 rounded-full"><X className="w-5 h-5" /></button>
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 overflow-y-auto">
+          <form onSubmit={handleProductSubmit} className="bg-surface rounded-[16px] w-full max-w-4xl my-8 border border-stone-border shadow-[0_16px_48px_rgba(0,0,0,0.28)] flex flex-col max-h-[90vh] overflow-hidden">
+            <div className="bg-surface border-b border-stone-border px-6 py-4 flex justify-between items-center shrink-0">
+              <h3 className="text-lg font-medium text-ink">{editingProductId !== null ? 'Edit product' : 'Add product'}</h3>
+              <button type="button" onClick={() => setShowAddModal(false)} className="text-ink-muted hover:text-ink p-1.5 rounded-[6px]">
+                <X className="w-4 h-4" />
+              </button>
             </div>
 
-            <div className="flex border-b border-slate-100 overflow-x-auto px-4 bg-slate-50 shrink-0 no-scrollbar">
-              {[
-                { id: 'vital', icon: Info, label: 'Vital Info' },
-                { id: 'offer', icon: Tag, label: 'Pricing & Stock' },
-                { id: 'variants', icon: Layers, label: 'Variations' },
-                { id: 'images', icon: ImagePlus, label: 'Media' },
-                { id: 'description', icon: ListTree, label: 'Specs & Details' }
-              ].map(tab => (
+            <div className="flex border-b border-stone-border overflow-x-auto px-4 bg-stone-ground shrink-0 no-scrollbar">
+              {([
+                { id: 'vital' as const, icon: Info, label: 'General' },
+                { id: 'offer' as const, icon: Tag, label: 'Pricing & stock' },
+                { id: 'variants' as const, icon: Layers, label: 'Variations' },
+                { id: 'images' as const, icon: ImagePlus, label: 'Media' },
+                { id: 'description' as const, icon: ListTree, label: 'Specs & copy' }
+              ]).map(tab => (
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setProductFormTab(tab.id as any)}
-                  className={`flex items-center gap-2 px-4 py-3.5 text-xs font-bold border-b-2 transition whitespace-nowrap ${
-                    productFormTab === tab.id ? 'border-slate-900 text-slate-900 bg-white' : 'border-transparent text-slate-400 hover:text-slate-700'
+                  onClick={() => setProductFormTab(tab.id)}
+                  className={`flex items-center gap-2 px-4 py-3 text-xs font-medium border-b-2 transition-colors whitespace-nowrap ${
+                    productFormTab === tab.id ? 'border-cobalt text-ink bg-surface' : 'border-transparent text-ink-muted hover:text-ink'
                   }`}
                 >
                   <tab.icon className="w-3.5 h-3.5" /> {tab.label}
@@ -1216,65 +1555,69 @@ export const AdminDashboard: React.FC = () => {
               ))}
             </div>
 
-            <div className="p-6 overflow-y-auto flex-1 bg-white space-y-6">
+            <div className="p-6 overflow-y-auto flex-1 bg-surface space-y-6 custom-scrollbar">
               {productFormTab === 'vital' && (
                 <div className="space-y-4">
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-400 uppercase mb-1.5">Product Title *</label>
-                    <input type="text" required className="w-full border border-slate-200 bg-slate-50 p-3 rounded-2xl text-xs font-semibold" value={newProd.name} onChange={e => setNewProd({ ...newProd, name: e.target.value })} />
+                    <label className={labelClass}>Product title</label>
+                    <input type="text" required className={inputClass} value={newProd.name} onChange={e => setNewProd({ ...newProd, name: e.target.value })} />
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <div className="flex justify-between items-center mb-1.5">
-                        <label className="text-[11px] font-bold text-slate-400 uppercase">Category *</label>
-                        <button type="button" onClick={() => setShowCatInput(!showCatInput)} className="text-[10px] text-indigo-600 font-bold hover:underline">+ New Category</button>
+                        <label className="text-xs font-medium text-ink-secondary">Category</label>
+                        <button type="button" onClick={() => setShowCatInput(!showCatInput)} className="text-xs text-cobalt font-medium hover:underline">
+                          + New category
+                        </button>
                       </div>
                       {showCatInput ? (
                         <div className="flex gap-2">
-                          <input type="text" placeholder="Category Name" className="border border-slate-200 bg-slate-50 p-2.5 rounded-xl text-xs flex-1" value={newCatName} onChange={e => setNewCatName(e.target.value)} />
-                          <button type="button" onClick={handleInlineCreateCategory} className="bg-slate-900 text-white px-4 rounded-xl text-xs font-bold">Save</button>
+                          <input type="text" placeholder="Category name" className={`${inputClass} flex-1`} value={newCatName} onChange={e => setNewCatName(e.target.value)} />
+                          <button type="button" onClick={handleInlineCreateCategory} className="bg-primary text-primary-foreground px-4 rounded-[8px] text-xs font-medium">
+                            Save
+                          </button>
                         </div>
                       ) : (
-                        <select required className="w-full border border-slate-200 bg-slate-50 p-3 rounded-2xl text-xs font-semibold" value={newProd.category} onChange={e => setNewProd({ ...newProd, category: e.target.value })}>
-                          <option value="">Select Category</option>
+                        <select required className={inputClass} value={newProd.category} onChange={e => setNewProd({ ...newProd, category: e.target.value })}>
+                          <option value="">Select category</option>
                           {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
                         </select>
                       )}
                     </div>
                     <div>
                       <div className="flex justify-between items-center mb-1.5">
-                        <label className="text-[11px] font-bold text-slate-400 uppercase">Brand *</label>
-                        <button type="button" onClick={() => setShowBrandInput(!showBrandInput)} className="text-[10px] text-indigo-600 font-bold hover:underline">
-                          {showBrandInput && existingBrands.length > 0 ? 'Select Existing' : '+ New Brand'}
+                        <label className="text-xs font-medium text-ink-secondary">Brand</label>
+                        <button type="button" onClick={() => setShowBrandInput(!showBrandInput)} className="text-xs text-cobalt font-medium hover:underline">
+                          {showBrandInput && existingBrands.length > 0 ? 'Select existing' : '+ New brand'}
                         </button>
                       </div>
                       {showBrandInput || existingBrands.length === 0 ? (
-                        <input type="text" placeholder="e.g. Apple, Sony, Asus" required className="w-full border border-slate-200 bg-slate-50 p-3 rounded-2xl text-xs font-semibold" value={newProd.brand} onChange={e => setNewProd({ ...newProd, brand: e.target.value })} />
+                        <input type="text" placeholder="Apple, Sony, Asus" required className={inputClass} value={newProd.brand} onChange={e => setNewProd({ ...newProd, brand: e.target.value })} />
                       ) : (
-                        <select required className="w-full border border-slate-200 bg-slate-50 p-3 rounded-2xl text-xs font-semibold" value={newProd.brand} onChange={e => setNewProd({ ...newProd, brand: e.target.value })}>
-                          <option value="">Select Brand</option>
+                        <select required className={inputClass} value={newProd.brand} onChange={e => setNewProd({ ...newProd, brand: e.target.value })}>
+                          <option value="">Select brand</option>
                           {existingBrands.map((b, i) => <option key={i} value={b}>{b}</option>)}
                         </select>
                       )}
                     </div>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
                     <div>
-                      <label className="block text-[11px] font-bold text-slate-400 uppercase mb-1.5">Product Code / SKU</label>
-                      <input type="text" className="w-full border border-slate-200 bg-slate-50 p-3 rounded-2xl text-xs font-semibold" value={newProd.product_code} onChange={e => setNewProd({ ...newProd, product_code: e.target.value })} />
+                      <label className={labelClass}>Product code / SKU</label>
+                      <input type="text" className={`${inputClass} font-mono`} value={newProd.product_code} onChange={e => setNewProd({ ...newProd, product_code: e.target.value })} />
                     </div>
-                    <div className="pt-4">
+                    <div>
                       <button
                         type="button"
                         onClick={() => setNewProd({ ...newProd, is_featured: !newProd.is_featured })}
-                        className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-full text-xs font-black transition ${
+                        className={`inline-flex items-center gap-2 px-3.5 h-9 rounded-[8px] text-xs font-medium border transition-colors ${
                           newProd.is_featured
-                            ? 'bg-amber-400 text-slate-950 shadow-sm'
-                            : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+                            ? 'bg-cobalt-tint border-cobalt/30 text-cobalt'
+                            : 'bg-stone-ground border-stone-border text-ink-secondary hover:text-ink'
                         }`}
                       >
-                        <Star className={`w-4 h-4 ${newProd.is_featured ? 'fill-slate-950 text-slate-950' : ''}`} />
-                        {newProd.is_featured ? 'Featured on Homepage ★' : 'Click to Feature on Homepage'}
+                        <Star className={`w-4 h-4 ${newProd.is_featured ? 'fill-current' : ''}`} />
+                        {newProd.is_featured ? 'Featured on homepage' : 'Feature on homepage'}
                       </button>
                     </div>
                   </div>
@@ -1284,16 +1627,16 @@ export const AdminDashboard: React.FC = () => {
               {productFormTab === 'offer' && (
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-400 uppercase mb-1.5">Selling Price (৳) *</label>
-                    <input type="number" step="0.01" required className="w-full border border-slate-200 bg-slate-50 p-3 rounded-2xl text-xs font-semibold" value={newProd.cash_discount_price} onChange={e => setNewProd({ ...newProd, cash_discount_price: e.target.value })} />
+                    <label className={labelClass}>Selling price (৳)</label>
+                    <input type="number" step="0.01" required className={`${inputClass} font-mono tabular-nums`} value={newProd.cash_discount_price} onChange={e => setNewProd({ ...newProd, cash_discount_price: e.target.value })} />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-400 uppercase mb-1.5">Regular Price (৳)</label>
-                    <input type="number" step="0.01" className="w-full border border-slate-200 bg-slate-50 p-3 rounded-2xl text-xs font-semibold" value={newProd.regular_price} onChange={e => setNewProd({ ...newProd, regular_price: e.target.value })} />
+                    <label className={labelClass}>Regular price (৳)</label>
+                    <input type="number" step="0.01" className={`${inputClass} font-mono tabular-nums`} value={newProd.regular_price} onChange={e => setNewProd({ ...newProd, regular_price: e.target.value })} />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-400 uppercase mb-1.5">Stock Quantity *</label>
-                    <input type="number" required className="w-full border border-slate-200 bg-slate-50 p-3 rounded-2xl text-xs font-semibold" value={newProd.stock} onChange={e => setNewProd({ ...newProd, stock: Number(e.target.value) })} />
+                    <label className={labelClass}>Stock quantity</label>
+                    <input type="number" required className={`${inputClass} font-mono tabular-nums`} value={newProd.stock} onChange={e => setNewProd({ ...newProd, stock: Number(e.target.value) })} />
                   </div>
                 </div>
               )}
@@ -1301,14 +1644,18 @@ export const AdminDashboard: React.FC = () => {
               {productFormTab === 'variants' && (
                 <div className="space-y-4">
                   <div className="flex justify-between items-center">
-                    <span className="text-xs font-bold text-slate-700">Options (e.g., Color, RAM, Storage)</span>
-                    <button type="button" onClick={addVariant} className="bg-slate-900 text-white px-4 py-2 rounded-full text-xs font-bold">+ Add Variation</button>
+                    <span className="text-xs font-medium text-ink-secondary">Options such as color, RAM, or storage</span>
+                    <button type="button" onClick={addVariant} className="bg-primary hover:bg-primary-hover text-primary-foreground px-3.5 h-8 rounded-[6px] text-xs font-medium">
+                      + Add variation
+                    </button>
                   </div>
                   {newProd.variants.map((variant, idx) => (
                     <div key={idx} className="flex gap-2 items-center">
-                      <input type="text" placeholder="Name (e.g. Color)" className="w-1/3 border border-slate-200 bg-slate-50 p-2.5 rounded-xl text-xs" value={variant.name} onChange={e => { const updated = [...newProd.variants]; updated[idx].name = e.target.value; setNewProd({ ...newProd, variants: updated }); }} />
-                      <input type="text" placeholder="Comma-separated (Black, Silver)" className="flex-1 border border-slate-200 bg-slate-50 p-2.5 rounded-xl text-xs" value={variant.options} onChange={e => { const updated = [...newProd.variants]; updated[idx].options = e.target.value; setNewProd({ ...newProd, variants: updated }); }} />
-                      <button type="button" onClick={() => removeVariant(idx)} className="text-rose-500 p-2"><Trash2 className="w-4 h-4" /></button>
+                      <input type="text" placeholder="Name (Color)" className={`${inputClass} w-1/3`} value={variant.name} onChange={e => setNewProd(prev => ({ ...prev, variants: prev.variants.map((v, i) => (i === idx ? { ...v, name: e.target.value } : v)) }))} />
+                      <input type="text" placeholder="Comma-separated (Black, Silver)" className={`${inputClass} flex-1`} value={variant.options} onChange={e => setNewProd(prev => ({ ...prev, variants: prev.variants.map((v, i) => (i === idx ? { ...v, options: e.target.value } : v)) }))} />
+                      <button type="button" onClick={() => removeVariant(idx)} className="text-ink-muted hover:text-negative p-2">
+                        <Trash2 className="w-4 h-4" />
+                      </button>
                     </div>
                   ))}
                 </div>
@@ -1317,19 +1664,21 @@ export const AdminDashboard: React.FC = () => {
               {productFormTab === 'images' && (
                 <div className="space-y-4">
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-400 uppercase mb-1.5">Primary Image URL *</label>
-                    <input type="url" required placeholder="https://..." className="w-full border border-slate-200 bg-slate-50 p-3 rounded-2xl text-xs" value={newProd.image_url} onChange={e => setNewProd({ ...newProd, image_url: e.target.value })} />
+                    <label className={labelClass}>Primary image URL</label>
+                    <input type="url" required placeholder="https://..." className={inputClass} value={newProd.image_url} onChange={e => setNewProd({ ...newProd, image_url: e.target.value })} />
                   </div>
                   <div>
                     <div className="flex justify-between items-center mb-2">
-                      <label className="text-[11px] font-bold text-slate-400 uppercase">Additional Gallery URLs</label>
-                      <button type="button" onClick={addGalleryImage} className="text-xs font-bold text-indigo-600">+ Add Image URL</button>
+                      <label className="text-xs font-medium text-ink-secondary">Gallery URLs</label>
+                      <button type="button" onClick={addGalleryImage} className="text-xs font-medium text-cobalt hover:underline">+ Add URL</button>
                     </div>
                     <div className="space-y-2">
                       {newProd.image_gallery.map((url, idx) => (
                         <div key={idx} className="flex gap-2">
-                          <input type="url" placeholder="https://..." className="flex-1 border border-slate-200 bg-slate-50 p-2.5 rounded-xl text-xs" value={url} onChange={e => { const updated = [...newProd.image_gallery]; updated[idx] = e.target.value; setNewProd({ ...newProd, image_gallery: updated }); }} />
-                          <button type="button" onClick={() => removeGalleryImage(idx)} className="text-rose-500 p-2"><X className="w-4 h-4" /></button>
+                          <input type="url" placeholder="https://..." className={`${inputClass} flex-1`} value={url} onChange={e => { const updated = [...newProd.image_gallery]; updated[idx] = e.target.value; setNewProd({ ...newProd, image_gallery: updated }); }} />
+                          <button type="button" onClick={() => removeGalleryImage(idx)} className="text-ink-muted hover:text-negative p-2">
+                            <X className="w-4 h-4" />
+                          </button>
                         </div>
                       ))}
                     </div>
@@ -1338,71 +1687,93 @@ export const AdminDashboard: React.FC = () => {
               )}
 
               {productFormTab === 'description' && (
-                <div className="space-y-6">
+                <div className="space-y-5">
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-400 uppercase mb-1.5"><Box className="w-3.5 h-3.5 inline mr-1" /> Box Contents (One per line)</label>
-                    <textarea rows={2} placeholder="Charger&#10;USB-C Cable" className="w-full border border-slate-200 bg-slate-50 p-3 rounded-2xl text-xs font-mono" value={newProd.whats_in_box} onChange={e => setNewProd({ ...newProd, whats_in_box: e.target.value })} />
+                    <label className={labelClass}><Box className="w-3.5 h-3.5 inline mr-1" /> Box contents (one per line)</label>
+                    <textarea rows={2} placeholder="Charger&#10;USB-C cable" className={`${inputClass} font-mono`} value={newProd.whats_in_box} onChange={e => setNewProd({ ...newProd, whats_in_box: e.target.value })} />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-400 uppercase mb-1.5">Key Features (One per line)</label>
-                    <textarea rows={3} placeholder="Display: 120Hz AMOLED..." className="w-full border border-slate-200 bg-slate-50 p-3 rounded-2xl text-xs font-mono" value={newProd.key_features_text} onChange={e => setNewProd({ ...newProd, key_features_text: e.target.value })} />
+                    <label className={labelClass}>Key features (one per line)</label>
+                    <textarea rows={3} placeholder="Display: 120Hz AMOLED" className={`${inputClass} font-mono`} value={newProd.key_features_text} onChange={e => setNewProd({ ...newProd, key_features_text: e.target.value })} />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-400 uppercase mb-1.5">Rich Description (HTML/Text) *</label>
-                    <textarea rows={4} required className="w-full border border-slate-200 bg-slate-50 p-3 rounded-2xl text-xs" value={newProd.description} onChange={e => setNewProd({ ...newProd, description: e.target.value })} />
+                    <label className={labelClass}>Description</label>
+                    <textarea rows={4} required className={inputClass} value={newProd.description} onChange={e => setNewProd({ ...newProd, description: e.target.value })} />
                   </div>
 
-                  <div className="space-y-4 pt-4 border-t border-slate-100">
+                  <div className="space-y-3 pt-4 border-t border-stone-border">
                     <div className="flex justify-between items-center">
-                      <label className="text-xs font-black text-slate-900 uppercase tracking-widest">Specifications Builder (Multi-line values supported)</label>
-                      <button type="button" onClick={addSpecGroup} className="text-xs font-bold text-slate-900 bg-slate-100 px-3.5 py-1.5 rounded-full hover:bg-slate-200 transition">+ Add Spec Group</button>
+                      <label className="text-xs font-medium text-ink">Specifications builder</label>
+                      <button type="button" onClick={addSpecGroup} className="text-xs font-medium text-ink bg-stone-ground border border-stone-border px-3 h-8 rounded-[6px] hover:bg-stone-raised transition-colors">
+                        + Add spec group
+                      </button>
                     </div>
                     {newProd.specifications.map((group, gIdx) => (
-                      <div key={gIdx} className="p-4 bg-slate-50/70 border border-slate-200 rounded-2xl space-y-3">
+                      <div key={gIdx} className="p-4 bg-stone-ground border border-stone-border rounded-[10px] space-y-3">
                         <div className="flex items-center gap-2">
                           <input
                             type="text"
-                            className="flex-1 bg-white border border-slate-200 p-2.5 rounded-xl text-xs font-bold text-slate-900"
+                            className="flex-1 bg-surface border border-stone-border px-3 py-2 rounded-[6px] text-xs font-medium text-ink"
                             value={group.groupName}
                             onChange={e => {
-                              const updated = [...newProd.specifications];
-                              updated[gIdx].groupName = e.target.value;
-                              setNewProd({ ...newProd, specifications: updated });
+                              const value = e.target.value;
+                              setNewProd(prev => ({
+                                ...prev,
+                                specifications: prev.specifications.map((g, i) =>
+                                  i === gIdx ? { ...g, groupName: value } : g
+                                ),
+                              }));
                             }}
-                            placeholder="Group Name (e.g. Display)"
+                            placeholder="Group name (Display)"
                           />
-                          <button type="button" onClick={() => removeSpecGroup(gIdx)} className="text-rose-500 hover:bg-rose-50 p-2 rounded-xl transition"><Trash2 className="w-4 h-4" /></button>
+                          <button type="button" onClick={() => removeSpecGroup(gIdx)} className="text-ink-muted hover:text-negative p-2 rounded-[6px]">
+                            <Trash2 className="w-4 h-4" />
+                          </button>
                         </div>
                         <div className="space-y-2">
                           {group.features.map((feat, fIdx) => (
                             <div key={fIdx} className="flex flex-col sm:flex-row items-start sm:items-center gap-2">
                               <input
                                 type="text"
-                                placeholder="Specification Key"
-                                className="w-full sm:w-1/3 border border-slate-200 p-2 rounded-xl text-xs bg-white"
+                                placeholder="Key"
+                                className="w-full sm:w-1/3 border border-stone-border px-3 py-2 rounded-[6px] text-xs bg-surface text-ink"
                                 value={feat.key}
                                 onChange={e => {
-                                  const updated = [...newProd.specifications];
-                                  updated[gIdx].features[fIdx].key = e.target.value;
-                                  setNewProd({ ...newProd, specifications: updated });
+                                  const value = e.target.value;
+                                  setNewProd(prev => ({
+                                    ...prev,
+                                    specifications: prev.specifications.map((g, i) =>
+                                      i === gIdx
+                                        ? { ...g, features: g.features.map((f, fi) => (fi === fIdx ? { ...f, key: value } : f)) }
+                                        : g
+                                    ),
+                                  }));
                                 }}
                               />
                               <textarea
                                 rows={1}
                                 placeholder="Value"
-                                className="w-full flex-1 border border-slate-200 p-2 rounded-xl text-xs bg-white resize-y"
+                                className="w-full flex-1 border border-stone-border px-3 py-2 rounded-[6px] text-xs bg-surface text-ink resize-y"
                                 value={feat.value}
                                 onChange={e => {
-                                  const updated = [...newProd.specifications];
-                                  updated[gIdx].features[fIdx].value = e.target.value;
-                                  setNewProd({ ...newProd, specifications: updated });
+                                  const value = e.target.value;
+                                  setNewProd(prev => ({
+                                    ...prev,
+                                    specifications: prev.specifications.map((g, i) =>
+                                      i === gIdx
+                                        ? { ...g, features: g.features.map((f, fi) => (fi === fIdx ? { ...f, value } : f)) }
+                                        : g
+                                    ),
+                                  }));
                                 }}
                               />
-                              <button type="button" onClick={() => removeSpecFeature(gIdx, fIdx)} className="text-slate-400 hover:text-rose-600 p-2"><X className="w-4 h-4" /></button>
+                              <button type="button" onClick={() => removeSpecFeature(gIdx, fIdx)} className="text-ink-muted hover:text-negative p-1.5">
+                                <X className="w-4 h-4" />
+                              </button>
                             </div>
                           ))}
-                          <button type="button" onClick={() => addSpecFeature(gIdx)} className="text-[11px] font-bold text-indigo-600 hover:underline pt-1 flex items-center gap-1">
-                            <Plus className="w-3 h-3" /> Add Specification Row
+                          <button type="button" onClick={() => addSpecFeature(gIdx)} className="text-xs font-medium text-cobalt hover:underline pt-1 inline-flex items-center gap-1">
+                            <Plus className="w-3.5 h-3.5" /> Add row
                           </button>
                         </div>
                       </div>
@@ -1412,10 +1783,12 @@ export const AdminDashboard: React.FC = () => {
               )}
             </div>
 
-            <div className="bg-white border-t border-slate-100 px-6 py-4 flex justify-end gap-2.5 shrink-0">
-              <button type="button" onClick={() => setShowAddModal(false)} className="px-5 py-2.5 border border-slate-200 rounded-full text-xs font-bold text-slate-600">Cancel</button>
-              <button type="submit" className="px-6 py-2.5 bg-slate-900 text-white rounded-full text-xs font-bold shadow-sm">
-                {editingProductId !== null ? 'Save Changes' : 'Publish Product'}
+            <div className="bg-surface border-t border-stone-border px-6 py-4 flex justify-end gap-2 shrink-0">
+              <button type="button" onClick={() => setShowAddModal(false)} className="px-4 h-9 border border-stone-border rounded-[8px] text-xs font-medium text-ink-secondary">
+                Cancel
+              </button>
+              <button type="submit" className="px-5 h-9 bg-primary hover:bg-primary-hover text-primary-foreground rounded-[8px] text-xs font-medium transition-colors">
+                {editingProductId !== null ? 'Save changes' : 'Publish product'}
               </button>
             </div>
           </form>

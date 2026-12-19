@@ -1,32 +1,17 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import type { Product } from '../types';
-
-interface CompareContextType {
-  compareItems: Product[];
-  addToCompare: (product: Product) => void;
-  removeFromCompare: (productId: number) => void;
-  clearCompare: () => void;
-  isCompareOpen: boolean;
-  openCompare: () => void;
-  closeCompare: () => void;
-}
-
-const CompareContext = createContext<CompareContextType | undefined>(undefined);
+import { CompareContext } from './storeContexts';
 
 export const CompareProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [compareItems, setCompareItems] = useState<Product[]>([]);
-  const [isCompareOpen, setIsCompareOpen] = useState(false);
-
-  useEffect(() => {
-    const stored = localStorage.getItem('aura_compare');
-    if (stored) {
-      try {
-        setCompareItems(JSON.parse(stored));
-      } catch (e) {
-        console.error('Failed to parse compare items');
-      }
+  const [compareItems, setCompareItems] = useState<Product[]>(() => {
+    try {
+      const stored = localStorage.getItem('aura_compare');
+      return stored ? (JSON.parse(stored) as Product[]) : [];
+    } catch {
+      return [];
     }
-  }, []);
+  });
+  const [isCompareOpen, setIsCompareOpen] = useState(false);
 
   useEffect(() => {
     localStorage.setItem('aura_compare', JSON.stringify(compareItems));
@@ -64,12 +49,4 @@ export const CompareProvider: React.FC<{ children: React.ReactNode }> = ({ child
       {children}
     </CompareContext.Provider>
   );
-};
-
-export const useCompare = () => {
-  const context = useContext(CompareContext);
-  if (context === undefined) {
-    throw new Error('useCompare must be used within a CompareProvider');
-  }
-  return context;
 };

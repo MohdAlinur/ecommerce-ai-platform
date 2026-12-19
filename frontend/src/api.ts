@@ -1,6 +1,74 @@
 import axios from 'axios';
+import type {
+  CarePagesResponse,
+  Category,
+  GoogleAccountsWindow,
+  Product,
+  StoreHighlights,
+  TrackedOrderResponse,
+  UserProfile,
+} from './types';
+import { resolveMediaUrl as resolveMediaUrlWithBase } from './utils/safeFormat';
 
-const API_BASE_URL = 'http://127.0.0.1:8000/api';
+export const API_BASE_URL =
+  import.meta.env.VITE_API_BASE_URL ||
+  (import.meta.env.DEV ? 'http://127.0.0.1:8000/api' : '/api');
+
+const rawGoogleClientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim();
+export const GOOGLE_CLIENT_ID =
+  rawGoogleClientId && !rawGoogleClientId.includes('YOUR_GOOGLE_CLIENT_ID')
+    ? rawGoogleClientId
+    : '';
+
+export const resolveMediaUrl = (url?: string | null): string =>
+  resolveMediaUrlWithBase(url, API_BASE_URL);
+
+const GOOGLE_GSI_SRC = 'https://accounts.google.com/gsi/client';
+
+export function loadGoogleGsiScript(onReady: () => void): () => void {
+  let cancelled = false;
+  const invoke = () => {
+    if (!cancelled) onReady();
+  };
+
+  if (typeof window !== 'undefined' && (window as GoogleAccountsWindow).google?.accounts?.id) {
+    invoke();
+    return () => { cancelled = true; };
+  }
+
+  let script = document.querySelector<HTMLScriptElement>(`script[src="${GOOGLE_GSI_SRC}"]`);
+  if (!script) {
+    script = document.createElement('script');
+    script.src = GOOGLE_GSI_SRC;
+    script.async = true;
+    script.defer = true;
+    document.body.appendChild(script);
+  }
+
+  script.addEventListener('load', invoke);
+  return () => {
+    cancelled = true;
+    script?.removeEventListener('load', invoke);
+  };
+}
+
+export function getApiErrorMessage(err: unknown, fallback: string): string {
+  if (axios.isAxiosError(err)) {
+    const data = err.response?.data as { error?: unknown; detail?: unknown } | undefined;
+    if (typeof data?.error === 'string' && data.error.trim()) {
+      return data.error;
+    }
+    if (typeof data?.detail === 'string' && data.detail.trim()) {
+      return data.detail;
+    }
+    if (typeof err.message === 'string' && err.message.trim()) {
+      return err.message;
+    }
+  } else if (err instanceof Error && err.message.trim()) {
+    return err.message;
+  }
+  return fallback;
+}
 
 const api = axios.create({
   baseURL: API_BASE_URL,
@@ -30,6 +98,7 @@ api.interceptors.request.use((config) => {
     if (csrfToken) {
       config.headers['X-CSRFToken'] = csrfToken;
     }
+    cacheGeneration += 1;
     shortGetCache.clear();
   }
   return config;
@@ -37,28 +106,32 @@ api.interceptors.request.use((config) => {
   return Promise.reject(error);
 });
 
-const inFlightRequests = new Map<string, Promise<any>>();
-const shortGetCache = new Map<string, { data: any; timestamp: number }>();
+const inFlightRequests = new Map<string, Promise<unknown>>();
+const shortGetCache = new Map<string, { data: unknown; timestamp: number }>();
 const BURST_TTL_MS = 2500;
+let cacheGeneration = 0;
 
-function deduplicatedGet(url: string, params?: Record<string, any>): Promise<any> {
+function deduplicatedGet<T = unknown>(url: string, params?: Record<string, unknown>): Promise<T> {
   const key = `${url}::${JSON.stringify(params || {})}`;
   const now = Date.now();
+  const startGen = cacheGeneration;
 
   const cached = shortGetCache.get(key);
   if (cached && now - cached.timestamp < BURST_TTL_MS) {
-    return Promise.resolve(cached.data);
+    return Promise.resolve(cached.data as T);
   }
 
   const existingPromise = inFlightRequests.get(key);
   if (existingPromise) {
-    return existingPromise;
+    return existingPromise as Promise<T>;
   }
 
   const reqPromise = api
-    .get(url, { params })
+    .get<T>(url, { params })
     .then(res => {
-      shortGetCache.set(key, { data: res.data, timestamp: Date.now() });
+      if (cacheGeneration === startGen) {
+        shortGetCache.set(key, { data: res.data, timestamp: Date.now() });
+      }
       inFlightRequests.delete(key);
       return res.data;
     })
@@ -72,16 +145,16 @@ function deduplicatedGet(url: string, params?: Record<string, any>): Promise<any
 }
 
 export const fetchProducts = (categorySlug?: string, search?: string, ordering?: string) =>
-  deduplicatedGet('/products/', { category: categorySlug, search, ordering });
+  deduplicatedGet<Product[]>('/products/', { category: categorySlug, search, ordering });
 
 export const fetchStoreHighlights = () =>
-  deduplicatedGet('/store-highlights/');
+  deduplicatedGet<StoreHighlights>('/store-highlights/');
 
 export const fetchCategories = () =>
-  deduplicatedGet('/categories/');
+  deduplicatedGet<Category[]>('/categories/');
 
 export const fetchProfile = () =>
-  deduplicatedGet('/auth/profile/');
+  deduplicatedGet<UserProfile>('/auth/profile/');
 
 export const createProduct = (formData: FormData) =>
   api.post('/products/', formData, { headers: { 'Content-Type': 'multipart/form-data' } }).then(res => res.data);
@@ -109,6 +182,9 @@ export const validateDiscountCode = (code: string, subtotal: number) =>
 
 export const loginUser = (credentials: { email?: string; phone?: string; identifier?: string; username?: string; password?: string }) =>
   api.post('/auth/login/', credentials).then(res => res.data);
+
+export const googleLogin = (token: string) =>
+  api.post('/auth/google/', { token }).then(res => res.data);
 
 export const signupUser = (userData: { name: string; phone: string; email: string; password?: string; shipping_address?: string }) =>
   api.post('/auth/signup/', userData).then(res => res.data);
@@ -161,5 +237,14 @@ export const updateSupportGuide = (id: number, data: Partial<{ title: string; ke
 
 export const deleteSupportGuide = (id: number) =>
   api.delete(`/support-guides/${id}/`).then(res => res.data);
+
+// ============================================================================
+// ORDERING & CARE PAGES + VERIFIED ORDER TRACKING
+// ============================================================================
+export const fetchCarePages = () =>
+  deduplicatedGet<CarePagesResponse>('/care/pages/');
+
+export const trackCareOrder = (payload: { reference: string; contact?: string }) =>
+  api.post<TrackedOrderResponse>('/care/track-order/', payload).then(res => res.data);
 
 export default api;

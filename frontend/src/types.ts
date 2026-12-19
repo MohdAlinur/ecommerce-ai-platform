@@ -130,20 +130,118 @@ export interface OrderData {
   items: OrderItemData[];
 }
 
+export interface AIReviewSource {
+  url: string;
+  title: string;
+}
+
 export interface AIReviewAnalysis {
   summary: string;
   sentiment?: string;
-  sentiment_score?: number;
+  sentiment_score?: number | null;
   sentiment_label?: string;
   key_strengths?: string[];
   areas_for_improvement?: string[];
+  source?: 'store_reviews' | 'web_community' | 'ai_overview' | 'none';
+  sources?: AIReviewSource[];
+  search_links?: AIReviewSource[];
+}
+
+export type CareSlug = 'warranty' | 'replacement' | 'delivery' | 'payments' | 'track';
+
+export interface CarePageSection {
+  slug: Exclude<CareSlug, 'track'>;
+  title: string;
+  subtitle: string;
+  highlights: string[];
+  steps: string[];
+  exclusions: string[];
+  guides: { slug: string; title: string; summary: string }[];
+}
+
+export interface CarePagesResponse {
+  pages: Record<Exclude<CareSlug, 'track'>, CarePageSection>;
+  shipping_rules: {
+    free_threshold: number;
+    standard_fee: number;
+    currency: string;
+    symbol: string;
+    zones: { city: string; eta: string; courier: string }[];
+  };
+  payment_methods: { id: string; label: string; detail: string }[];
+  support_desk: {
+    hotline: string;
+    phone: string;
+    merchant_wallet: string;
+    hours: string;
+  };
+  store_metrics: {
+    active_products: number;
+    categories_count: number;
+    brands_count: number;
+  };
+}
+
+export interface TrackedOrderResponse {
+  order_id: number;
+  status: OrderData['status'];
+  payment_status: OrderData['payment_status'];
+  payment_method: OrderData['payment_method'];
+  city: string;
+  courier_name: string;
+  tracking_number: string;
+  tracking_masked: boolean;
+  items_count: number;
+  total_amount: number;
+  created_at: string;
+  eligibility: {
+    replacement_7day: {
+      eligible: boolean;
+      window_days: number;
+      basis: string;
+      days_elapsed: number;
+      reason: string;
+    };
+    official_warranty: {
+      covered: boolean;
+      status_label: string;
+      note: string;
+    };
+  };
 }
 
 export interface StoreHighlights {
   in_stock_products: number;
   active_categories: number;
   top_brands: string[];
-  average_store_rating: number;
+  average_store_rating: number | null;
+}
+
+export interface GoogleCredentialResponse {
+  credential: string;
+}
+
+export interface GoogleAccountsWindow extends Window {
+  google?: {
+    accounts: {
+      id: {
+        initialize: (config: {
+          client_id: string;
+          callback: (response: GoogleCredentialResponse) => void;
+        }) => void;
+        renderButton: (
+          element: HTMLElement,
+          options: {
+            theme?: string;
+            size?: string;
+            width?: number;
+            shape?: string;
+            text?: string;
+          },
+        ) => void;
+      };
+    };
+  };
 }
 
 export interface SupportGuide {

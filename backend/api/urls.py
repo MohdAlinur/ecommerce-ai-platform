@@ -24,6 +24,8 @@ from .views import (
     cancel_order_view,
     validate_discount_view,
     store_highlights_view,
+    care_pages_view,
+    care_track_order_view,
 )
 
 router = DefaultRouter()
@@ -39,6 +41,8 @@ urlpatterns = [
     path('orders/<int:order_id>/cancel/', cancel_order_view, name='cancel-order'),
     path('discounts/validate/', validate_discount_view, name='validate-discount'),
     path('store-highlights/', store_highlights_view, name='store-highlights'),
+    path('care/pages/', care_pages_view, name='care-pages'),
+    path('care/track-order/', care_track_order_view, name='care-track-order'),
 
     path('auth/signup/', signup_view, name='signup'),
     path('auth/login/', login_view, name='login'),

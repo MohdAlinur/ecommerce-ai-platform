@@ -181,7 +181,7 @@ npm run dev
 
 Open **http://127.0.0.1:3001/**. The backend API is at **http://127.0.0.1:8000/api/** and Django Admin is at **http://127.0.0.1:8000/admin/**.
 
-The Vite npm script explicitly uses port `3001`, even though the Vite config also contains a default port. The frontend API client is currently configured with the fixed backend URL `http://127.0.0.1:8000/api`; changing the backend host/port also requires updating the frontend API configuration. Django's local CORS and CSRF allowlists include the standard local development origins.
+The Vite npm script explicitly uses port `3001`. The frontend API client defaults to `http://127.0.0.1:8000/api` in development (and `/api` in production builds) and can be overridden via `VITE_API_BASE_URL`. Django's CORS and CSRF allowlists default to the standard local development origins and can be overridden via `CORS_ALLOWED_ORIGINS` and `CSRF_TRUSTED_ORIGINS`.
 
 After startup, sign in with the superuser created above to manage the store. A newly initialized database may not contain products; add categories and products through the admin tools before expecting the storefront to show a populated catalog.
 
@@ -191,14 +191,19 @@ After startup, sign in with the superuser created above to manage the store. A n
 | ------------------------------------------------------------------------------------------------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `DJANGO_SECRET_KEY`                                                                               | Django signing and session secret | Set a unique random value. The source has a development fallback; do not rely on it outside local development. |
 | `DEBUG`                                                                                           | Enables Django debug behavior     | Defaults to `True`; set to `False` for a properly configured deployment.                                       |
-| `ALLOWED_HOSTS`                                                                                   | Comma-separated Django hostnames  | Defaults to `*`; set explicit hostnames for any shared or deployed environment.                                |
+| `ALLOWED_HOSTS`                                                                                   | Comma-separated Django hostnames  | Defaults to `localhost,127.0.0.1`; set explicit hostnames for any shared or deployed environment.              |
 | `DB_NAME`                                                                                         | PostgreSQL database               | Defaults to `ecommerce_ai_db`.                                                                                 |
 | `DB_USER` / `DB_PASSWORD`                                                                         | PostgreSQL login                  | Defaults to `postgres` / `postgres`; use a dedicated role instead.                                             |
 | `DB_HOST` / `DB_PORT`                                                                             | PostgreSQL address                | Defaults to `localhost` / `5432`.                                                                              |
+| `GOOGLE_CLIENT_ID`                                                                                | Backend Google OAuth audience     | Optional. When unset, `/api/auth/google/` fails closed with `503`.                                             |
+| `CORS_ALLOWED_ORIGINS` / `CSRF_TRUSTED_ORIGINS`                                                   | Comma-separated allowed origins   | Defaults to localhost / `127.0.0.1` ports `3000`, `3001`, `5173`.                                              |
+| `USE_POSTGRES_FOR_TESTS`                                                                          | Run Django tests on PostgreSQL    | Optional (`1` to use PostgreSQL). By default `manage.py test` runs against in-memory SQLite.                   |
+| `VITE_API_BASE_URL` (frontend)                                                                    | Frontend API base URL             | Optional. Defaults to `http://127.0.0.1:8000/api` in dev and `/api` in production builds.                      |
+| `VITE_GOOGLE_CLIENT_ID` (frontend)                                                                | Frontend Google Sign-In client ID | Optional. Google Sign-In script and button are hidden unless configured.                                       |
 | `GEMINI_API_KEY`, `_2`, `_3`                                                                      | Gemini credentials                | AI features are optional. `GEMINI_API_KEYS` can also contain comma-separated Gemini keys.                      |
 | `SAMBANOVA_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `GITHUB_MODELS_KEY`, `MISTRAL_API_KEY` | Optional AI provider credentials  | Configure only providers for which you have access.                                                            |
 
-The checked-in `backend/db.sqlite3` is not used by the current settings; PostgreSQL is the configured database. The application does not currently read a frontend `.env` setting for its API URL.
+The checked-in `backend/db.sqlite3` is not used during normal server startup; PostgreSQL is the configured runtime database, while `manage.py test` uses an in-memory SQLite database unless `USE_POSTGRES_FOR_TESTS=1` is set.
 
 ## API overview
 
@@ -214,25 +219,26 @@ Application routes are rooted at `/api/`:
 | AI support and support guides | `/chat/support/`, `/support-guides/`                                                                                            |
 | Admin                         | `/admin/users/`, `/admin/users/create-admin/`, `/admin/products/bulk-csv/`, `/admin/products/bulk-delete/`, `/admin/analytics/` |
 
-Catalog reads are public. Creating reviews and orders requires authentication; administrative operations require staff permissions. Authentication uses Django sessions. The browser sends credentials, and state-changing requests require a CSRF token.
+Catalog reads are public. Creating reviews and orders requires authentication; administrative operations require staff permissions. Authentication uses Django sessions with CSRF protection on state-changing requests. Auth endpoints (`/auth/signup/`, `/auth/login/`, `/auth/google/`) are throttled at `30/minute` and AI endpoints (`/chat/support/`, `/products/<id>/analyze-ai/`) at `60/hour` on a dedicated throttle cache.
 
 ## Development and maintenance
 
 Run these commands from their respective project folders:
 
 ```powershell
-# Frontend: TypeScript check, production bundle, and lint
+# Frontend: unit tests, lint, TypeScript check, and production bundle
 Set-Location .\frontend
-npm run build
+npm test
 npm run lint
+npm run build
 
-# Backend: configuration checks and tests
+# Backend: configuration checks and API integration tests
 Set-Location ..\backend
 uv run python manage.py check
-uv run python manage.py test
+uv run python manage.py test api
 ```
 
-`api/tests.py` currently contains only Django's test scaffold, so the backend test command does not yet cover the application's business behavior.
+`backend/api/tests.py` covers orders, stock locking, cancellation, profile/password/avatar validation, fail-closed Google OAuth, auth/AI throttling, catalog read purity, highlights, reviews, banners, and AI support guides. `frontend/tests/safeFormat.test.ts` covers description formatting, URL scheme allowlisting, and media URL resolution using Node's built-in test runner (`node --test`).
 
 When modifying backend models, create and review a migration, then apply it locally:
 
@@ -250,7 +256,7 @@ Do not use `backend/sync_db.py` as a normal setup command. It manually creates t
 - **`password authentication failed`:** Check the `DB_USER` and `DB_PASSWORD` values in `backend/.env`; do not assume the PostgreSQL administrator password is the application's role password.
 - **`uv sync --locked` reports that the lockfile needs updating:** Do not silently discard the lock. Review the dependency changes, run `uv lock` from `backend/` if the manifest was intentionally changed, and commit the resulting lockfile update.
 - **`uv` or `node` is not recognized:** Reopen the terminal after installation and confirm the tool's install directory is on `PATH`.
-- **Frontend cannot reach the API or a CORS/CSRF error appears:** Run both servers at the documented local addresses and ports. The API URL is set in `frontend/src/api.ts`; allowed origins are configured in `backend/core/settings.py`.
+- **Frontend cannot reach the API or a CORS/CSRF error appears:** Run both servers at the documented local addresses and ports, or set `VITE_API_BASE_URL` in `frontend/.env.local` and `CORS_ALLOWED_ORIGINS` / `CSRF_TRUSTED_ORIGINS` in `backend/.env`.
 - **The store appears empty:** The initial database migration does not populate a product catalog. Sign in as staff and add categories and products.
 - **AI replies are unavailable:** Configure at least one supported provider API key in `backend/.env`, restart Django, and check the provider account's access and rate limits.
 - **Port already in use:** Stop the other process using the port or deliberately change the corresponding server command/configuration and update the frontend API URL, CORS origins, and CSRF trusted origins consistently.

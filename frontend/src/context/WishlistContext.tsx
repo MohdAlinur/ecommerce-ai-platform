@@ -1,13 +1,6 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import type { Product } from '../types';
-
-interface WishlistContextType {
-  wishlistItems: Product[];
-  toggleWishlist: (product: Product) => void;
-  isSaved: (productId: number) => boolean;
-}
-
-const WishlistContext = createContext<WishlistContextType | undefined>(undefined);
+import { WishlistContext } from './storeContexts';
 
 export const WishlistProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [wishlistItems, setWishlistItems] = useState<Product[]>(() => {
@@ -40,10 +33,4 @@ export const WishlistProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       {children}
     </WishlistContext.Provider>
   );
-};
-
-export const useWishlist = () => {
-  const context = useContext(WishlistContext);
-  if (!context) throw new Error('useWishlist must be used within a WishlistProvider');
-  return context;
 };

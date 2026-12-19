@@ -1,15 +1,16 @@
 import os
 import django
 from django.db import connection
+from django.core.cache import cache
 from django.core.management import call_command
 
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'core.settings')
 django.setup()
 
-from api.ai_services import ensure_default_support_kb
+from api.models import SupportKnowledgeBase, AIChatCacheEntry
+from api.ai_services import DEFAULT_SUPPORT_GUIDES, ensure_catalog_sanity_once
 
 SQL_STATEMENTS = [
-    # 1. Create SupportKnowledgeBase table for 0-token Customer Service Guides
     """
     CREATE TABLE IF NOT EXISTS api_supportknowledgebase (
         id BIGSERIAL PRIMARY KEY,
@@ -22,7 +23,6 @@ SQL_STATEMENTS = [
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     """,
-    # 2. Create AIChatCacheEntry table for persistent 0-token AI answer caching
     """
     CREATE TABLE IF NOT EXISTS api_aichatcacheentry (
         id BIGSERIAL PRIMARY KEY,
@@ -36,20 +36,37 @@ SQL_STATEMENTS = [
     """
 ]
 
+
 def main():
-    print("1. Creating SupportKnowledgeBase & AIChatCacheEntry tables in PostgreSQL...")
+    print("1. Ensuring SupportKnowledgeBase & AIChatCacheEntry tables exist in PostgreSQL...")
     with connection.cursor() as cursor:
         for sql in SQL_STATEMENTS:
             cursor.execute(sql)
 
-    print("2. Syncing Django migrations...")
+    print("2. Synchronizing Django migrations...")
     call_command('makemigrations', 'api')
     call_command('migrate', 'api', fake=True)
     call_command('migrate')
 
-    print("3. Seeding default step-by-step Customer Service guides into PostgreSQL...")
-    ensure_default_support_kb()
-    print("SUCCESS! Database tables and Customer Service Knowledge Base are ready!")
+    print("3. Force-syncing expanded Customer Service FAQ Guides & keywords...")
+    for item in DEFAULT_SUPPORT_GUIDES:
+        SupportKnowledgeBase.objects.update_or_create(
+            topic_slug=item["topic_slug"],
+            defaults={
+                "title": item["title"],
+                "keywords": item["keywords"],
+                "response_markdown": item["response_markdown"],
+                "is_active": True,
+            }
+        )
+
+    print("4. Wiping stale AI cache entries and healing product catalog categories & specs...")
+    AIChatCacheEntry.objects.all().delete()
+    cache.clear()
+    ensure_catalog_sanity_once()
+
+    print("SUCCESS! All database tables, Customer Service FAQs, and product catalog specs are 100% healed!")
+
 
 if __name__ == '__main__':
     main()
