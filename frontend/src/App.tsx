@@ -1,12 +1,13 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import { BrowserRouter as Router, Routes, Route, useNavigate, useParams, useLocation, Link } from 'react-router-dom';
 import { StorePage } from './pages/StorePage';
-import { ProductDetail } from './pages/ProductDetail';
-import { AdminDashboard } from './pages/AdminDashboard';
-import { CustomerDashboard } from './pages/CustomerDashboard';
-import { AuthPage } from './pages/AuthPage';
-import { CarePage } from './pages/CarePage';
 import { BrandLogo } from './components/BrandLogo';
+
+const ProductDetail = lazy(() => import('./pages/ProductDetail').then((m) => ({ default: m.ProductDetail })));
+const AdminDashboard = lazy(() => import('./pages/AdminDashboard').then((m) => ({ default: m.AdminDashboard })));
+const CustomerDashboard = lazy(() => import('./pages/CustomerDashboard').then((m) => ({ default: m.CustomerDashboard })));
+const AuthPage = lazy(() => import('./pages/AuthPage').then((m) => ({ default: m.AuthPage })));
+const CarePage = lazy(() => import('./pages/CarePage').then((m) => ({ default: m.CarePage })));
 import {
   fetchProfile, logoutUser, fetchCategories, fetchProducts,
   loginUser, signupUser, createOrder, validateDiscountCode, sendSupportChatMessage,
@@ -2287,16 +2288,25 @@ export function App() {
                 <AIAssistant products={products} />
 
                 <main className="flex-1 w-full flex flex-col pb-14">
-                  <Routes>
-                    <Route path="/" element={<StorePageWrapper />} />
-                    <Route path="/product/:id" element={<ProductDetailPageWrapper />} />
-                    <Route path="/product/:id/:slug" element={<ProductDetailPageWrapper />} />
-                    <Route path="/dashboard" element={<CustomerDashboard user={user} onProfileUpdate={loadProfile} />} />
-                    <Route path="/admin" element={<AdminDashboard />} />
-                    <Route path="/auth" element={<AuthPage onLoginSuccess={loadProfile} />} />
-                    <Route path="/care" element={<CarePage />} />
-                    <Route path="/care/:slug" element={<CarePage />} />
-                  </Routes>
+                  <Suspense
+                    fallback={
+                      <div className="max-w-[1440px] mx-auto w-full px-4 sm:px-6 py-16 flex flex-col items-center justify-center gap-3 text-ink-muted">
+                        <div className="w-8 h-8 rounded-full border-2 border-stone-border border-t-cobalt animate-spin" />
+                        <span className="text-xs font-mono">Loading view...</span>
+                      </div>
+                    }
+                  >
+                    <Routes>
+                      <Route path="/" element={<StorePageWrapper />} />
+                      <Route path="/product/:id" element={<ProductDetailPageWrapper />} />
+                      <Route path="/product/:id/:slug" element={<ProductDetailPageWrapper />} />
+                      <Route path="/dashboard" element={<CustomerDashboard user={user} onProfileUpdate={loadProfile} />} />
+                      <Route path="/admin" element={<AdminDashboard />} />
+                      <Route path="/auth" element={<AuthPage onLoginSuccess={loadProfile} />} />
+                      <Route path="/care" element={<CarePage />} />
+                      <Route path="/care/:slug" element={<CarePage />} />
+                    </Routes>
+                  </Suspense>
                 </main>
                 <Footer />
               </div>

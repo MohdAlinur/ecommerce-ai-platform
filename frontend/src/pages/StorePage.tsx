@@ -316,6 +316,8 @@ export const StorePage: React.FC<StorePageProps> = ({ onProductSelect }) => {
                     <img
                       src={resolveMediaUrl(heroProduct.image_display_url || heroProduct.image_url) || '/assets/auratech-logo-mark.png'}
                       alt={heroProduct.name}
+                      fetchPriority="high"
+                      decoding="async"
                       className="max-h-full max-w-full object-contain"
                     />
                   </Link>

@@ -26,6 +26,7 @@ from .views import (
     store_highlights_view,
     care_pages_view,
     care_track_order_view,
+    health_check_view,
 )
 
 router = DefaultRouter()
@@ -38,6 +39,7 @@ router.register(r'discounts', DiscountCodeViewSet, basename='discount')
 router.register(r'support-guides', SupportKnowledgeBaseViewSet, basename='support-guide')
 
 urlpatterns = [
+    path('health/', health_check_view, name='health-check'),
     path('orders/<int:order_id>/cancel/', cancel_order_view, name='cancel-order'),
     path('discounts/validate/', validate_discount_view, name='validate-discount'),
     path('store-highlights/', store_highlights_view, name='store-highlights'),

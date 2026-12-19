@@ -15,7 +15,7 @@ from django.conf import settings
 from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
 from django.contrib.auth.models import User
 from django.core.cache import cache, caches
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Sum, Count, Avg, Q, F
 from django.utils import timezone
 from django.utils.text import slugify
@@ -683,12 +683,14 @@ def store_highlights_view(request):
     )
     avg_rating = Review.objects.filter(is_approved=True).aggregate(avg=Avg('rating'))['avg']
 
-    return Response({
+    response = Response({
         "in_stock_products": total_products,
         "active_categories": total_categories,
         "top_brands": brands,
         "average_store_rating": round(float(avg_rating), 1) if avg_rating is not None else None
     })
+    response['Cache-Control'] = 'public, max-age=60, stale-while-revalidate=300'
+    return response
 
 
 @api_view(['POST'])
@@ -1468,7 +1470,7 @@ def care_pages_view(request):
         },
     }
 
-    return Response({
+    response = Response({
         'pages': pages,
         'shipping_rules': {
             'free_threshold': int(FREE_SHIPPING_THRESHOLD),
@@ -1502,6 +1504,39 @@ def care_pages_view(request):
             'brands_count': brands_count,
         },
     }, status=status.HTTP_200_OK)
+    response['Cache-Control'] = 'public, max-age=60, stale-while-revalidate=300'
+    return response
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+@throttle_classes([])
+def health_check_view(request):
+    """Unthrottled liveness & DB probe for Northflank/Koyeb healthchecks and UptimeRobot."""
+    db_status = 'ok'
+    http_status = status.HTTP_200_OK
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT 1')
+            cursor.fetchone()
+    except Exception:
+        logger.exception('Health check database probe failed')
+        db_status = 'error'
+        http_status = status.HTTP_503_SERVICE_UNAVAILABLE
+
+    cache_backend = str(settings.CACHES.get('default', {}).get('BACKEND', '')).lower()
+    cache_kind = 'redis' if 'redis' in cache_backend else 'locmem'
+
+    response = Response(
+        {
+            'status': 'ok' if db_status == 'ok' else 'degraded',
+            'database': db_status,
+            'cache': cache_kind,
+        },
+        status=http_status,
+    )
+    response['Cache-Control'] = 'no-store'
+    return response
 
 
 @api_view(['POST'])

@@ -991,3 +991,29 @@ class CarePagesAndTrackOrderTests(APITestCase):
                 break
         self.assertTrue(throttled_hit)
 
+
+class HealthAndDeploymentReadinessTests(APITestCase):
+    def test_health_endpoint_returns_ok_with_db_and_cache_status_and_is_unthrottled(self):
+        res = self.client.get('/api/health/')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data['status'], 'ok')
+        self.assertEqual(res.data['database'], 'ok')
+        self.assertIn(res.data['cache'], ('redis', 'locmem'))
+        self.assertEqual(res['Cache-Control'], 'no-store')
+
+    def test_health_endpoint_returns_503_when_database_fails(self):
+        with patch('api.views.connection.cursor', side_effect=RuntimeError('db down')):
+            res = self.client.get('/api/health/')
+        self.assertEqual(res.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(res.data['status'], 'degraded')
+        self.assertEqual(res.data['database'], 'error')
+
+    def test_public_read_endpoints_emit_cache_control_headers(self):
+        highlights = self.client.get('/api/store-highlights/')
+        care = self.client.get('/api/care/pages/')
+        self.assertEqual(highlights.status_code, status.HTTP_200_OK)
+        self.assertEqual(care.status_code, status.HTTP_200_OK)
+        self.assertIn('max-age=60', highlights.get('Cache-Control', ''))
+        self.assertIn('max-age=60', care.get('Cache-Control', ''))
+
+

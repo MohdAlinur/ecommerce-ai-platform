@@ -155,6 +155,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           src={imgSrc}
           alt={product.name}
           loading="lazy"
+          decoding="async"
           className="mx-auto h-full w-full object-contain transition-transform duration-200 group-hover:scale-[1.03]"
         />
       </Link>
