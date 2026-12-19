@@ -780,6 +780,18 @@ def login_view(request):
     return Response({"error": "Invalid credentials. Please check your email/phone and password."}, status=status.HTTP_400_BAD_REQUEST)
 
 
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def auth_config_view(request):
+    """Exposes public, non-secret auth client config (Google Web Client ID) to the SPA."""
+    client_id = str(getattr(settings, 'GOOGLE_CLIENT_ID', '') or '').strip()
+    if client_id and 'YOUR_GOOGLE_CLIENT_ID' in client_id:
+        client_id = ''
+    response = Response({'google_client_id': client_id}, status=status.HTTP_200_OK)
+    response['Cache-Control'] = 'public, max-age=300, stale-while-revalidate=600'
+    return response
+
+
 @api_view(['POST'])
 @permission_classes([AllowAny])
 @throttle_classes([AuthRateThrottle])

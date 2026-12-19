@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, AlertCircle } from 'lucide-react';
 import api, {
   GOOGLE_CLIENT_ID,
+  fetchAuthConfig,
   getApiErrorMessage,
   googleLogin,
   loadGoogleGsiScript,
@@ -27,6 +28,18 @@ export const AuthPage: React.FC<{ onLoginSuccess: () => void }> = ({ onLoginSucc
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [googleClientId, setGoogleClientId] = useState(GOOGLE_CLIENT_ID);
+
+  useEffect(() => {
+    if (googleClientId) return;
+    let active = true;
+    fetchAuthConfig().then((cfg) => {
+      if (active && cfg.google_client_id) {
+        setGoogleClientId(cfg.google_client_id);
+      }
+    });
+    return () => { active = false; };
+  }, [googleClientId]);
 
   const handleGoogleResponse = useCallback(async (response: GoogleCredentialResponse) => {
     setLoading(true);
@@ -42,13 +55,13 @@ export const AuthPage: React.FC<{ onLoginSuccess: () => void }> = ({ onLoginSucc
   }, [navigate, onLoginSuccess]);
 
   useEffect(() => {
-    if (!GOOGLE_CLIENT_ID) return;
+    if (!googleClientId) return;
 
     return loadGoogleGsiScript(() => {
       const gsi = (window as GoogleAccountsWindow).google;
       if (!gsi) return;
       gsi.accounts.id.initialize({
-        client_id: GOOGLE_CLIENT_ID,
+        client_id: googleClientId,
         callback: handleGoogleResponse
       });
       const container = document.getElementById('googleSignInDivPage');
@@ -56,11 +69,17 @@ export const AuthPage: React.FC<{ onLoginSuccess: () => void }> = ({ onLoginSucc
         container.innerHTML = '';
         gsi.accounts.id.renderButton(
           container,
-          { theme: isDark ? 'filled_black' : 'outline', size: 'large', width: 340, shape: 'rectangular' }
+          {
+            theme: isDark ? 'filled_black' : 'outline',
+            size: 'large',
+            width: 340,
+            shape: 'rectangular',
+            text: isLogin ? 'signin_with' : 'signup_with',
+          }
         );
       }
     });
-  }, [isLogin, isDark, handleGoogleResponse]);
+  }, [isLogin, isDark, googleClientId, handleGoogleResponse]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -198,15 +217,15 @@ export const AuthPage: React.FC<{ onLoginSuccess: () => void }> = ({ onLoginSucc
           </button>
         </form>
 
-        {GOOGLE_CLIENT_ID && (
+        {googleClientId && (
           <>
             <div className="mt-5 flex items-center gap-3">
               <span className="h-px bg-stone-border flex-1" />
-              <span className="text-xs text-ink-muted">or</span>
+              <span className="text-xs text-ink-muted">or continue with Google</span>
               <span className="h-px bg-stone-border flex-1" />
             </div>
 
-            <div id="googleSignInDivPage" className="mt-4 flex justify-center w-full" />
+            <div id="googleSignInDivPage" className="mt-4 flex justify-center w-full min-h-[44px]" />
           </>
         )}
 

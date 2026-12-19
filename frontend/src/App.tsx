@@ -9,7 +9,7 @@ const CustomerDashboard = lazy(() => import('./pages/CustomerDashboard').then((m
 const AuthPage = lazy(() => import('./pages/AuthPage').then((m) => ({ default: m.AuthPage })));
 const CarePage = lazy(() => import('./pages/CarePage').then((m) => ({ default: m.CarePage })));
 import {
-  fetchProfile, logoutUser, fetchCategories, fetchProducts,
+  fetchProfile, logoutUser, fetchCategories, fetchProducts, fetchAuthConfig,
   loginUser, signupUser, createOrder, validateDiscountCode, sendSupportChatMessage,
   GOOGLE_CLIENT_ID, googleLogin, loadGoogleGsiScript, getApiErrorMessage, resolveMediaUrl
 } from './api';
@@ -348,8 +348,20 @@ function AuthModal({ isOpen, onClose, onSuccess }: { isOpen: boolean; onClose: (
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [googleClientId, setGoogleClientId] = useState(GOOGLE_CLIENT_ID);
 
   useBodyScrollLock(isOpen);
+
+  useEffect(() => {
+    if (!isOpen || googleClientId) return;
+    let active = true;
+    fetchAuthConfig().then((cfg) => {
+      if (active && cfg.google_client_id) {
+        setGoogleClientId(cfg.google_client_id);
+      }
+    });
+    return () => { active = false; };
+  }, [isOpen, googleClientId]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -361,13 +373,13 @@ function AuthModal({ isOpen, onClose, onSuccess }: { isOpen: boolean; onClose: (
   }, [isOpen, onClose]);
 
   useEffect(() => {
-    if (!isOpen || !GOOGLE_CLIENT_ID) return;
+    if (!isOpen || !googleClientId) return;
 
     return loadGoogleGsiScript(() => {
       const gsi = (window as GoogleAccountsWindow).google;
       if (!gsi) return;
       gsi.accounts.id.initialize({
-        client_id: GOOGLE_CLIENT_ID,
+        client_id: googleClientId,
         callback: async (response: GoogleCredentialResponse) => {
           setLoading(true);
           try {
@@ -386,11 +398,17 @@ function AuthModal({ isOpen, onClose, onSuccess }: { isOpen: boolean; onClose: (
         const width = Math.min(380, Math.max(220, Math.floor(container.clientWidth || 320)));
         gsi.accounts.id.renderButton(
           container,
-          { theme: isDark ? 'filled_black' : 'outline', size: 'large', width, shape: 'rectangular' }
+          {
+            theme: isDark ? 'filled_black' : 'outline',
+            size: 'large',
+            width,
+            shape: 'rectangular',
+            text: mode === 'signup' ? 'signup_with' : 'signin_with',
+          }
         );
       }
     });
-  }, [isOpen, mode, isDark, onSuccess]);
+  }, [isOpen, mode, isDark, googleClientId, onSuccess]);
 
   if (!isOpen) return null;
 
@@ -580,15 +598,15 @@ function AuthModal({ isOpen, onClose, onSuccess }: { isOpen: boolean; onClose: (
             </button>
           </form>
 
-          {GOOGLE_CLIENT_ID && (
+          {googleClientId && (
             <>
               <div className="mt-5 flex items-center gap-3">
                 <span className="h-px bg-stone-border flex-1" />
-                <span className="text-xs text-ink-muted">or</span>
+                <span className="text-xs text-ink-muted">or continue with Google</span>
                 <span className="h-px bg-stone-border flex-1" />
               </div>
 
-              <div id="googleSignInDiv" className="mt-4 flex justify-center w-full" />
+              <div id="googleSignInDiv" className="mt-4 flex justify-center w-full min-h-[44px]" />
             </>
           )}
 

@@ -168,6 +168,16 @@ export const fetchProfile = () =>
       return data;
     });
 
+export const fetchAuthConfig = () =>
+  deduplicatedGet<{ google_client_id?: string }>('/auth/config/')
+    .then((data) => ({
+      google_client_id:
+        isJsonObject(data) && typeof data.google_client_id === 'string'
+          ? data.google_client_id.trim()
+          : '',
+    }))
+    .catch(() => ({ google_client_id: '' }));
+
 export const createProduct = (formData: FormData) =>
   api.post('/products/', formData, { headers: { 'Content-Type': 'multipart/form-data' } }).then(res => res.data);
 

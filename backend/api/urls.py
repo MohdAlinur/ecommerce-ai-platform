@@ -10,6 +10,7 @@ from .views import (
     SupportKnowledgeBaseViewSet,
     signup_view,
     login_view,
+    auth_config_view,
     google_login_view,
     logout_view,
     user_profile_view,
@@ -46,6 +47,7 @@ urlpatterns = [
     path('care/pages/', care_pages_view, name='care-pages'),
     path('care/track-order/', care_track_order_view, name='care-track-order'),
 
+    path('auth/config/', auth_config_view, name='auth-config'),
     path('auth/signup/', signup_view, name='signup'),
     path('auth/login/', login_view, name='login'),
     path('auth/google/', google_login_view, name='google-login'),

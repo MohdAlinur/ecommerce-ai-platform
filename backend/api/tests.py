@@ -1016,4 +1016,16 @@ class HealthAndDeploymentReadinessTests(APITestCase):
         self.assertIn('max-age=60', highlights.get('Cache-Control', ''))
         self.assertIn('max-age=60', care.get('Cache-Control', ''))
 
+    def test_auth_config_exposes_public_google_client_id(self):
+        with self.settings(GOOGLE_CLIENT_ID='123456-demo.apps.googleusercontent.com'):
+            res = self.client.get('/api/auth/config/')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data['google_client_id'], '123456-demo.apps.googleusercontent.com')
+        self.assertIn('max-age=300', res.get('Cache-Control', ''))
+
+        with self.settings(GOOGLE_CLIENT_ID=''):
+            res_empty = self.client.get('/api/auth/config/')
+        self.assertEqual(res_empty.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_empty.data['google_client_id'], '')
+
 
